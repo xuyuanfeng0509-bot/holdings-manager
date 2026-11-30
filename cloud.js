@@ -163,6 +163,77 @@
       const models = await this.models();
       return models.find((m) => m.supportsImages === true) || null;
     },
+    /* ---------- 多轮对话 + 工具调用 ----------
+       和 ask 分开写：ask 是单轮，App 里 5 个老功能在用，动它风险太大。
+       模型按「免费 → 便宜 → 备用」顺序降级，任何一个抛错就换下一个。 */
+    async askChat(opts) {
+      const o = opts || {};
+      const models = await this.models();
+      if (!models.length) throw new Error("当前没有可用模型（模型清单为空）");
+      const needTool = !!(o.tools && o.tools.length);
+      const ok = (m) => m && (!needTool || m.supportsToolCall === true);
+      const chain = [];
+      const add = (id) => {
+        const m = models.find((x) => x.id === id);
+        if (ok(m) && !chain.some((y) => y.id === m.id)) chain.push(m);
+      };
+      /* hy4flash-free 是 0 积分，优先；后面两个是兜底，贵一点但稳 */
+      ["hy4flash-free", "deepseek-v4.1-flash", "glm-5.3-flash"].forEach(add);
+      if (!chain.length) {
+        const m = models.find(ok);
+        if (m) chain.push(m);
+      }
+      if (!chain.length) throw new Error(needTool ? "没有支持工具调用的模型" : "没有可用模型");
+      let lastErr = null;
+      for (const m of chain) {
+        try { return await this.streamChat(m, o); } catch (e) { lastErr = e; }
+      }
+      throw lastErr || new Error("调用失败");
+    },
+
+    /* 一次流式调用：边收边拼正文，同时把 tool_calls 的分片按 index 拼回来 */
+    async streamChat(model, o) {
+      const timeout = Number(o.timeout) || 120000;
+      const body = { model: model.id, messages: o.messages || [], stream: true };
+      if (o.tools && o.tools.length) body.tools = o.tools;
+      if (o.temperature != null) body.temperature = o.temperature;
+
+      let text = "";
+      const calls = [];
+      const ac = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeout);
+      try {
+        const stream = cloud.llm.chat.completions.create(Object.assign({}, body, { signal: ac.signal }));
+        for await (const chunk of stream) {
+          const d = chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
+          if (!d) continue;
+          if (d.content) text += d.content;
+          if (Array.isArray(d.tool_calls)) {
+            d.tool_calls.forEach((tc) => {
+              const i = tc.index == null ? 0 : tc.index;
+              const cur = calls[i] || (calls[i] = { id: "", type: "function",
+                                                    function: { name: "", arguments: "" } });
+              if (tc.id) cur.id = tc.id;
+              if (tc.function) {
+                /* 名字一般一次给全，参数是分片，统一按 += 处理 */
+                if (tc.function.name) cur.function.name += tc.function.name;
+                if (tc.function.arguments) cur.function.arguments += tc.function.arguments;
+              }
+            });
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      /* SDK 遇到 abort 是静默 return 的，所以超时要自己记一个标志 */
+      if (timedOut) throw new Error("等太久没回（" + Math.round(timeout / 1000) + " 秒）");
+      const toolCalls = calls.filter(Boolean);
+      toolCalls.forEach((c, i) => { if (!c.id) c.id = "c" + Date.now() + "_" + i; });
+      if (!text && !toolCalls.length) throw new Error("模型没有返回内容");
+      return { content: text, toolCalls: toolCalls, model: model.id };
+    },
+
     async ask(prompt, system, imageDataUrl) {
       const models = await this.models();
       if (!models.length) throw new Error("当前没有可用模型（模型清单为空）");

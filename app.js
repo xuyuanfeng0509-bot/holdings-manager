@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.244";
-  const APP_BUILD = "2.10.244";
+  const APP_VER = "v2.10.247";
+  const APP_BUILD = "2.10.247";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -15824,9 +15824,196 @@
 
   /* ---------- 问一句：独立页面，能连着聊 ----------
      原来是个弹层，一问一答就没了。现在把历史一起喂给模型，可以追问。 */
+  /* ---------- 对话工具：让模型自己去查，而不是把一切都塞进底稿 ----------
+     只补底稿（askBrief）覆盖不到的三类：实时行情、公告/复盘原文、超出最近 10 笔的流水。
+     持仓、盈亏、占比、配置比例已经在底稿里了，再做成工具只会让上下文变长、答案变慢。 */
+  const CHAT_TOOLS = [
+    { type: "function", function: {
+      name: "get_quote",
+      description: "查实时行情：指数、ETF、黄金、个股（含 A 股与美股，如 英伟达 / NVDA / 茅台）、场外基金的现价与涨跌%。账本底稿里没有行情，问到点位/涨跌就用它。",
+      parameters: { type: "object", properties: {
+        names: { type: "array", items: { type: "string" },
+                 description: "名称或代码，如 上证指数、恒生科技、黄金、sh000001、513800" }
+      }, required: ["names"] } } },
+    { type: "function", function: {
+      name: "search_notes",
+      description: "在基金公告和每日复盘里按关键词搜原文，用来回答「公告说了什么」「哪天的复盘提到过」这类问题。",
+      parameters: { type: "object", properties: {
+        keyword: { type: "string", description: "关键词，如 限购、分红、纳指、红利低波" },
+        days: { type: "integer", description: "回看天数，默认 180" }
+      }, required: ["keyword"] } } },
+    { type: "function", function: {
+      name: "get_transactions",
+      description: "查交易流水，可按天数范围和基金代码筛选，最多返回 50 条。底稿里只有最近 10 笔。",
+      parameters: { type: "object", properties: {
+        days: { type: "integer", description: "最近多少天，默认 90" },
+        code: { type: "string", description: "只看这只基金的代码，可省略" }
+      }, required: [] } } }
+  ];
+
+  /* 中文名 → 行情代码。HEAD_IDX_LIST 是现成对照表，这里补口语说法和持仓基金名 */
+  const QUOTE_ALIAS = {
+    "上证": "sh000001", "上证指数": "sh000001", "沪指": "sh000001", "大盘": "sh000001", "上证综指": "sh000001",
+    "深成指": "sz399001", "深证成指": "sz399001", "深证": "sz399001",
+    "创业板": "sz399006", "创业板指": "sz399006",
+    "沪深300": "sh000300", "中证500": "sh000905", "中证A500": "sh000510", "A500": "sh000510",
+    "标普500": "us.INX", "标普": "us.INX", "标普指数": "us.INX",
+    "纳指": "us.NDX", "纳斯达克": "us.NDX", "纳斯达克100": "us.NDX", "纳指100": "us.NDX",
+    "道指": "us.DJI", "道琼斯": "us.DJI",
+    "恒指": "hkHSI", "恒生指数": "hkHSI", "恒科": "hkHSTECH", "恒生科技": "hkHSTECH",
+    "国企指数": "hkHSCEI", "日经": "em:100.N225", "日经225": "em:100.N225",
+    "黄金": "em:118.AU9999", "金价": "em:118.AU9999", "上金所": "em:118.AU9999",
+    "黄金ETF": "sh518880",
+    /* 美股个股没法定全，这里只放最常问的几只；其余走搜索兜底（见 resolveQuoteCode） */
+    "英伟达": "usNVDA", "苹果": "usAAPL", "特斯拉": "usTSLA", "微软": "usMSFT",
+    "亚马逊": "usAMZN", "谷歌": "usGOOGL", "脸书": "usMETA", "meta": "usMETA",
+    "台积电": "usTSM", "阿里": "usBABA", "阿里巴巴": "usBABA", "拼多多": "usPDD",
+    "英特尔": "usINTC", "博通": "usAVGO", "美光": "usMU"
+  };
+
+  function quoteCodeOf(name) {
+    const s0 = String(name == null ? "" : name).trim();
+    if (!s0) return "";
+    /* 已经是代码：sh000001 / us.INX / jj110027 / em:118.AU9999 / 6 位数字 */
+    if (/^(sh|sz|hk|us\.|jj|em:)/i.test(s0)) return s0;
+    if (/^\d{6}$/.test(s0)) return "jj" + s0;
+    if (QUOTE_ALIAS[s0]) return QUOTE_ALIAS[s0];
+    /* 光秃秃的英文代码当美股：NVDA / aapl。A 股是 6 位数字，不会撞 */
+    if (/^[A-Za-z]{2,5}$/.test(s0)) return "us" + s0.toUpperCase();
+    const exact = HEAD_IDX_LIST.find((x) => x.n === s0);
+    if (exact) return exact.q;
+    /* 包含匹配：用户常说「上证指数现在多少」，取最长匹配，避免「上证」抢掉「上证50」 */
+    let best = null;
+    HEAD_IDX_LIST.forEach((x) => {
+      if (s0.indexOf(x.n) >= 0 || x.n.indexOf(s0) >= 0) {
+        if (!best || x.n.length > best.n.length) best = x;
+      }
+    });
+    if (best) return best.q;
+    /* 持仓里的基金名 */
+    const h = (S.holdings || []).find((x) =>
+      String(x.name || "") === s0 || String(x.name || "").indexOf(s0) >= 0);
+    if (h && /^\d{6}$/.test(String(h.code || ""))) return "jj" + String(h.code);
+    return "";
+  }
+
+  /* 别名和持仓都认不出时的最后一步：借「加自选」那套搜索去认名字。
+     英伟达 / 茅台 / 比特币 ETF 这类，腾讯 smartbox 的中文搜索能直接给出代码。 */
+  async function resolveQuoteCode(name) {
+    const q0 = quoteCodeOf(name);
+    if (q0) return q0;
+    try {
+      const list = await searchAll(name);
+      if (list && list.length) {
+        const q = suggestToQ(list[0]);
+        if (q) return q;
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  async function toolQuote(names) {
+    const list = (Array.isArray(names) ? names : [names])
+      .map((x) => String(x == null ? "" : x).trim()).filter(Boolean).slice(0, 6);
+    if (!list.length) return { count: 0, note: "没给标的名称" };
+    const codes = await Promise.all(list.map((n) => resolveQuoteCode(n).catch(() => "")));
+    const qs = [];
+    codes.forEach((q) => { if (q && qs.indexOf(q) < 0) qs.push(q); });
+    let out = {};
+    if (qs.length) { try { out = await loadQuotes(qs); } catch (e) { out = {}; } }
+    const items = list.map((n, i) => {
+      const q = codes[i];
+      const v = q ? out[q] : null;
+      if (!v || v.err || v.price == null) return { name: n, err: "没有这个标的或取不到" };
+      return { name: v.name || n, code: q, price: v.price,
+               chgPct: v.pct == null ? null : +Number(v.pct).toFixed(2),
+               time: v.time || "" };
+    });
+    return { count: items.length, items: items };
+  }
+
+  function toolNotes(keyword, days) {
+    const k = String(keyword == null ? "" : keyword).trim();
+    const n = Number(days) > 0 ? Math.min(Number(days), 3650) : 180;
+    const from = new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+    const arr = (S.noticesSrv || []).filter((x) => {
+      const d = String(x.at || "").slice(0, 10);
+      if (d && d < from) return false;
+      if (!k) return true;
+      return (String(x.note || "") + String(x.text || "") + String(x.name || "")).indexOf(k) >= 0;
+    }).slice(0, 8);
+    if (!arr.length) return { found: 0, note: "近 " + n + " 天没搜到含「" + k + "」的公告或复盘" };
+    return { found: arr.length, items: arr.map((x) => ({
+      at: String(x.at || "").slice(0, 10), name: x.name || "",
+      text: String(x.text || ""), note: String(x.note || "").slice(0, 300) })) };
+  }
+
+  function toolTx(days, code) {
+    const n = Number(days) > 0 ? Math.min(Number(days), 3650) : 90;
+    const from = new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+    const c = String(code == null ? "" : code).trim();
+    const arr = (S.txs || []).filter((x) => {
+      const d = String(x.trade_date || "").slice(0, 10);
+      if (d && d < from) return false;
+      if (c && String(x.code) !== c) return false;
+      return true;
+    }).sort((a, b) => (String(a.trade_date) < String(b.trade_date) ? 1 : -1)).slice(0, 50);
+    if (!arr.length) return { count: 0, note: "近 " + n + " 天" + (c ? "这只基金" : "") + "没有流水" };
+    return { count: arr.length, since: from, items: arr.map((x) => ({
+      d: String(x.trade_date || "").slice(0, 10), type: x.trade_type, code: x.code, name: x.name,
+      shares: Number(x.shares) || 0, amount: Number(x.amount) || 0,
+      nav: Number(x.nav) || 0, fee: Number(x.fee) || 0 })) };
+  }
+
+  /* 执行一个工具调用，永远返回字符串（模型那边 message.content 只能是字符串） */
+  async function chatRunTool(tc) {
+    const fn = (tc && tc.function) || {};
+    const name = String(fn.name || "");
+    let args = {};
+    try {
+      args = fn.arguments ? JSON.parse(fn.arguments) : {};
+    } catch (e) {
+      return JSON.stringify({ error: "参数不是合法 JSON，请重新给出" });
+    }
+    try {
+      let out;
+      if (name === "get_quote") out = await toolQuote(args.names);
+      else if (name === "search_notes") out = toolNotes(args.keyword, args.days);
+      else if (name === "get_transactions") out = toolTx(args.days, args.code);
+      else return JSON.stringify({ error: "没有这个工具：" + name });
+      let str = JSON.stringify(out);
+      if (str.length > 2000) str = str.slice(0, 2000) + "…（已截断）";
+      return str;
+    } catch (e) {
+      return JSON.stringify({ error: String((e && e.message) || e) });
+    }
+  }
+
+  const CHAT_SYS =
+    "你是用户的基金持仓助理，正在和他连续对话。" +
+    "【数据】下面会给一份账本底稿，那是已经查好的数；底稿里没有的（实时行情、公告原文、更早的流水），" +
+    "用给你的工具去查，不要猜、不要编。" +
+    "【算法】可以做加减乘除、算占比、比较大小、按条件筛选，算完直接给数字。" +
+    "【查不到】数据里没有、工具也查不到，就直说「这项没记」，并说明缺什么。" +
+    "【禁止】不预测涨跌、不推荐具体买卖、不给目标价。" +
+    "【风格】中文口语，先给结论再给依据，200 字以内，不要复述我给你的数据。";
+
+  /* 把「底稿 + 最近几轮 + 这一句」拼成 messages 数组。
+     比原来把历史拍成一段字符串更准，也更省 token（角色分明，模型不会把自己的话当数据）。 */
+  function chatMessages(q) {
+    const hist = (S.chat || []).filter((m) => !m.loading).slice(0, -1).slice(-8);
+    const msgs = [{ role: "system", content: CHAT_SYS + "\n\n【账本底稿】\n" + askBrief() }];
+    hist.forEach((m) => {
+      if (!m.text) return;
+      msgs.push({ role: m.role === "user" ? "user" : "assistant", content: m.text });
+    });
+    msgs.push({ role: "user", content: q });
+    return msgs;
+  }
+
   function renderChatPage() {
     const msgs = S.chat || [];
-    const examples = ["这一周为什么亏", "哪只基金最拖后腿", "现在仓位重不重", "有几只已经清仓"];
+    const examples = ["这一周为什么亏", "哪只基金最拖后腿", "上证现在多少点", "黄金这两天怎么样", "有几只已经清仓"];
     const list = msgs.length
       ? msgs.map((m) => (m.role === "user"
         ? '<div class="msg me"><div class="bub">' + esc(m.text) + "</div></div>"
@@ -15857,26 +16044,47 @@
       S.chat.push({ role: "user", text: q });
       S.chat.push({ role: "ai", text: "", loading: true });
       S.chatBusy = true;
+      if (inp) inp.value = "";
       render();
       scrollEnd();
+      const lastOf = () => S.chat[S.chat.length - 1];
       try {
-        const brief = askBrief();
-        /* 带上最近几轮，模型才接得住「那它呢」这种追问 */
-        const hist = (S.chat || []).filter((m) => !m.loading).slice(0, -1).slice(-8)
-          .map((m) => (m.role === "user" ? "用户：" : "助手：") + m.text).join("\n");
-        const ans = await Cloud.ask(
-          brief + (hist ? "\n【前面的对话】\n" + hist : "") + "\n【这一句】" + q,
-          "你是用户的基金持仓助理，正在和他连续对话。上面【】里是你唯一能用的数据：" +
-          "可以做加减乘除、算占比、比较大小、按条件筛选，算完直接给数字；" +
-          "数据里没有的（未来涨跌、别人的持仓、没记录的日期、当天净值）就直说「这项没记」，不要猜、不要编。" +
-          "能引用前面聊过的内容就引用，别让用户重复说一遍。不预测涨跌、不推荐具体买卖、不给目标价。" +
-          "中文口语，先给结论再给依据，200 字以内，不要复述我给你的数据。"
-        );
-        const last = S.chat[S.chat.length - 1];
-        if (last && last.role === "ai") { last.loading = false; last.text = ans || "（没有返回内容）"; }
+        const msgs = chatMessages(q);
+        let ans = "";
+        /* 网关万一不认 tools，退化成「不带工具的普通对话」——
+           报错像工具/参数问题时才退，超时之类的别重试，白等两分钟 */
+        const askOnce = async (m) => {
+          try {
+            return await Cloud.askChat({ messages: m, tools: CHAT_TOOLS, timeout: 120000 });
+          } catch (e) {
+            const msg = String((e && e.message) || e);
+            if (!/tool|400|invalid|unsupported|not support/i.test(msg)) throw e;
+            return await Cloud.askChat({ messages: m, timeout: 120000 });
+          }
+        };
+        /* 最多 3 轮：模型要工具 → 执行 → 再问。超过就是不收敛，直接兜底 */
+        for (let round = 0; round < 3; round++) {
+          const r = await askOnce(msgs);
+          if (r.toolCalls && r.toolCalls.length) {
+            msgs.push({ role: "assistant", content: r.content || "", tool_calls: r.toolCalls });
+            for (const tc of r.toolCalls) {
+              const res = await chatRunTool(tc);
+              msgs.push({ role: "tool", tool_call_id: tc.id, content: res });
+            }
+            continue;
+          }
+          ans = r.content || "";
+          break;
+        }
+        if (!ans) ans = "这个问题我还需要点信息——是哪只基金、哪段时间？说具体些我再查。";
+        const last = lastOf();
+        if (last && last.role === "ai") { last.loading = false; last.text = ans; }
       } catch (e) {
-        const last = S.chat[S.chat.length - 1];
-        if (last && last.role === "ai") { last.loading = false; last.text = "调用失败：" + (e.message || e); }
+        const last = lastOf();
+        if (last && last.role === "ai") {
+          last.loading = false;
+          last.text = "调用失败：" + ((e && e.message) || e);
+        }
       }
       S.chatBusy = false;
       if (S.page === "chat") render();
@@ -16314,6 +16522,101 @@
     if (document.querySelector(".txbar")) syncBarState();
   }, { passive: true });
 
+  /* ---------- 自检（URL 带 ?selftest=1 时跑） ----------
+     只测「纯计算」：格式、口径、精度、配色、台账。
+     布局和图表像素测不了，那些还是得看截图。
+     目的不是覆盖率，是把「改 A 坏 B」里最容易坏的那几个数钉死。 */
+  function selfTest() {
+    const rows = [];
+    const same = (name, got, want) =>
+      rows.push({ name: name, ok: String(got) === String(want), got: got, want: want });
+    const near = (name, got, want, tol) =>
+      rows.push({ name: name, ok: Math.abs(Number(got) - Number(want)) <= (tol == null ? 1e-6 : tol),
+                  got: got, want: want });
+
+    /* ① 百分比口径：pct 收「小数」，pctTxt 收「百分数」。混淆过一次，值差 100 倍 */
+    same("pct 收小数（-948.25/10583.72）", pct(-948.25 / 10583.72), "-8.96%");
+    same("pct 收正数小数", pct(0.0148), "+1.48%");
+
+    /* ② 金额格式 */
+    same("money 千分位", money(9635.47), "9,635.47");
+    same("n2 整数补两位", n2(0), "0.00");
+    same("signed 正数带加号", signed(9.37), "+9.37");
+    same("signed 负数", signed(-0.59), "-0.59");
+
+    /* ③ 涨跌配色（A 股习惯：涨红跌绿，别被欧美习惯带反） */
+    same("涨 = 红", toneColor(0.1), C_UP);
+    same("跌 = 绿", toneColor(-0.1), C_DOWN);
+
+    /* ④ 几厘钱的精度补回：空壳记录靠净值差 × 份额还原 */
+    near("空壳→净值差补回 0.0038",
+         finePnl(["x", 5.43, 0, { nv: 7.1489, pv: 7.1482, n: 0, s: 0 }], 0, 5.43), 0.0038, 0.0002);
+    same("当天有过买卖则不动", finePnl([["x", 100, 0, { nv: 2, pv: 1, n: 1, s: 0 }]], 0, 100), 0);
+
+    /* ⑤ 台账：成本 = 确认金额 + 手续费；分红再投只加份额不动成本；超卖要保护 */
+    const L = computeLedger([
+      { code: "T", trade_type: "买入", shares: 100, amount: 100, fee: 1, trade_date: "2026-01-02" },
+      { code: "T", trade_type: "分红", shares: 5, amount: 5, fee: 0, trade_date: "2026-02-02" },
+      { code: "T", trade_type: "卖出", shares: 40, amount: 50, fee: 0.5, trade_date: "2026-03-02" }
+    ]).T;
+    near("买入成本含手续费 → 101", L.cost + 38.48, 101, 0.01);
+    near("分红再投只加份额 → 105 后卖 40 剩 65", L.shares, 65, 0.0001);
+    near("已实现 = (50-0.5) - 均价×40", L.realized, 11.02, 0.01);
+    near("卖出后剩余成本", L.cost, 62.52, 0.01);
+
+    const OS = computeLedger([
+      { code: "O", trade_type: "买入", shares: 100, amount: 100, fee: 0, trade_date: "2026-01-02" },
+      { code: "O", trade_type: "卖出", shares: 200, amount: 200, fee: 0, trade_date: "2026-02-02" }
+    ]).O;
+    same("超卖：份额不会变负", OS.shares, 0);
+    same("超卖：打标记", OS.overSell, true);
+
+    /* ⑥ 对话工具：中文名 → 行情代码（错一个就查不到行情） */
+    same("别名 沪指 → 上证指数", quoteCodeOf("沪指"), "sh000001");
+    same("别名 黄金 → 上金所现货", quoteCodeOf("黄金"), "em:118.AU9999");
+    same("已经是代码就原样返回", quoteCodeOf("sh000001"), "sh000001");
+    same("6 位基金代码补 jj 前缀", quoteCodeOf("000001"), "jj000001");
+    same("不认识的标的返回空", quoteCodeOf("这个标的不存在"), "");
+    same("工具数量与 schema 对齐", CHAT_TOOLS.length, 3);
+    same("裸字母代码当美股 NVDA", quoteCodeOf("NVDA"), "usNVDA");
+    same("美股中文别名 英伟达", quoteCodeOf("英伟达"), "usNVDA");
+
+    /* ⑥ 版本号一致性：升级时两个常量必须一起动 */
+    same("APP_VER 与 APP_BUILD 对得上", APP_VER, "v" + APP_BUILD);
+
+    const pass = rows.filter((r) => r.ok).length;
+    const bad = rows.length - pass;
+    try {
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:8px;right:8px;top:8px;bottom:8px;z-index:99999;" +
+        "background:#0f1115;color:#e8ebf0;border-radius:12px;padding:12px 14px;" +
+        "font:12px/1.6 -apple-system,'PingFang SC',sans-serif;overflow:auto;" +
+        "box-shadow:0 12px 40px rgba(0,0,0,.45)";
+      box.innerHTML =
+        '<div style="font-weight:700;font-size:14px;margin-bottom:2px">自检 ' +
+        (bad ? '<span style="color:#FF6B6B">' + pass + " / " + rows.length + " 通过</span>"
+             : '<span style="color:#3DDC84">' + pass + " / " + rows.length + " 全部通过</span>") +
+        '</div><div style="opacity:.5;font-size:11px;margin-bottom:10px">' +
+        "纯计算自检，不含布局与图表</div>" +
+        rows.map((r) =>
+          '<div style="padding:3px 0;border-bottom:1px solid rgba(255,255,255,.06)">' +
+          (r.ok ? '<span style="color:#3DDC84">✓</span> ' : '<span style="color:#FF6B6B">✗</span> ') +
+          r.name +
+          (r.ok ? "" : '<div style="opacity:.7;font-size:11px;padding-left:16px">得到 ' +
+            r.got + "，应为 " + r.want + "</div>") +
+          "</div>").join("") +
+        '<div id="stClose" style="margin-top:14px;text-align:center;padding:9px;' +
+        'background:rgba(255,255,255,.08);border-radius:8px">关闭</div>';
+      document.body.appendChild(box);
+      const c = box.querySelector("#stClose");
+      if (c) c.onclick = () => box.remove();
+    } catch (e) {}
+    if (bad) console.warn("[selftest] 失败 " + bad + " 项", rows.filter((r) => !r.ok));
+    else console.log("[selftest] 全部通过（" + rows.length + " 项）");
+    return { pass: pass, total: rows.length, rows: rows };
+  }
+  window.__selftest = selfTest;
+
   /* ---------- 入口 ---------- */
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
@@ -16323,21 +16626,24 @@
 
   (async function start() {
     const url = new URL(location.href);
+    /* ?selftest=1：跑完自检再把面板盖上去，不影响正常使用 */
+    const wantTest = url.searchParams.get("selftest") === "1";
     if (url.searchParams.has("code") && url.searchParams.has("provider")) {
       // 预留 OAuth 回调位（当前仅用手机验证码登录）
       for (const k of ["code", "state", "provider"]) url.searchParams.delete(k);
       history.replaceState(null, "", url.pathname + url.search);
     }
     const sess = await Cloud.session();
-    if (sess) { await boot(sess.user); return; }
+    if (sess) { await boot(sess.user); if (wantTest) selfTest(); return; }
     /* 会话过期了：本机存过密码就先悄悄重登一次，登不上再让你手输 */
     const saved = loadLogin();
     if (saved.phone && saved.pwd) {
       try {
         const r = await Cloud.signInWithPassword(saved.phone, saved.pwd);
-        if (!r.error) { await boot(r.data && r.data.user); return; }
+        if (!r.error) { await boot(r.data && r.data.user); if (wantTest) selfTest(); return; }
       } catch (e) {}
     }
     showLogin();
+    if (wantTest) selfTest();
   })();
 })();
