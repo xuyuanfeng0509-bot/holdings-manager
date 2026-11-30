@@ -4872,7 +4872,7 @@
     if (cat === "日股") return "日股";
     if (cat === "港股") return "港股";
     if (cat === "黄金") return "黄金";
-    if (cat === "债券") return /固收|二级债|双债/.test(nm) ? "固收+" : "纯债";
+    if (cat === "债券") return /固收/.test(nm) ? "固收+" : "纯债";
     if (cat === "A股") {
       if (/红利/.test(nm)) return "红利低波";
       if (/银行/.test(nm)) return "中证银行";
@@ -4887,7 +4887,7 @@
     if (/标普|S&P/i.test(nm)) return "标普500";
     if (/纳斯达克|纳指/.test(nm)) return "纳指100";
     if (/纯债/.test(nm)) return "纯债";
-    if (/固收|二级债|双债/.test(nm)) return "固收+";
+    if (/固收/.test(nm)) return "固收+";
     if (/全球/.test(nm)) return "全球";
     if (/日本/.test(nm)) return "日股";
     if (/恒生|港股/.test(nm)) return "港股";
