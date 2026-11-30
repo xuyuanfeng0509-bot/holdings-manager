@@ -1,0 +1,24 @@
+# 本地配置：含云服务 endpoint 与发布密钥，永远不要提交
+config.js
+
+# 部署工具与缓存
+.workbuddy/
+*.genie
+sw-cache/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 依赖 / 日志 / 临时文件
+node_modules/
+*.log
+*.tmp
+*.bak
+
+# 数据导出（持仓、交易、收益导出文件一律不入库）
+data/
+export/
+*.csv
+*.xlsx

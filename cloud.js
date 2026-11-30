@@ -1,0 +1,207 @@
+/* 云服务客户端 —— 单例，Auth / Database / Storage / LLM 共用 */
+(function () {
+  const cfg = window.PUBLIC_CONFIG;
+  if (!window.WorkBuddyCloud) throw new Error("SDK 未加载：vendor/workbuddy-cloud-sdk.js");
+
+  const cloud = window.WorkBuddyCloud.createWorkBuddyCloud({
+    endpoint: cfg.endpoint,
+    oauthRelayBaseUrl: cfg.oauthRelayBaseUrl,
+    publishableKey: cfg.publishableKey
+  });
+
+  /* 写之前先确认还带着登录凭证。
+     SDK 注入 Authorization 时，拿不到 token 会「悄悄不设这个头」，
+     请求就变成匿名身份 —— 数据被写到匿名账号名下，你既看不见也用不上
+     （8 月那批 nav 缓存、今晚 22:57 那批都是这么来的）。宁可报错，也不要静默写脏数据。 */
+  async function ensureToken() {
+    let t = "";
+    try { t = await cloud.auth.getAccessToken(); } catch (e) { t = ""; }
+    if (!t) throw new Error("登录状态已失效，请退出后重新登录再试");
+  }
+
+  function unwrap({ data, error }) {
+    if (error) {
+      const e = new Error(error.message || "请求失败");
+      e.code = error.code;
+      e.kind = error.kind;
+      throw e;
+    }
+    return data;
+  }
+
+  /* ---------- 直连鉴权接口（SDK 没封「手机号重置密码」，这里自己拼） ---------- */
+  const AUTH_BASE = cfg.endpoint + "/.cloud/auth";
+  function normPhone(p) {
+    let d = String(p || "").replace(/\D/g, "");
+    if (d.startsWith("0086")) d = d.slice(4);
+    if (d.startsWith("86") && d.length === 13) d = d.slice(2);
+    return /^1\d{10}$/.test(d) ? "+86 " + d : String(p || "");
+  }
+  async function authPost(path, body) {
+    const r = await fetch(AUTH_BASE + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-wb-webapp-access-key": cfg.publishableKey },
+      body: JSON.stringify(body)
+    });
+    let j = {};
+    try { j = await r.json(); } catch (e) { j = {}; }
+    if (!r.ok) {
+      const msg = j.error_description || j.error || ("请求失败 HTTP " + r.status);
+      const err = new Error(msg);
+      err.status = r.status;
+      throw err;
+    }
+    return j;
+  }
+
+  /* 记账 / 问一句用的模型 id（要改只改这一行，模型清单里没有会自动退回 Auto） */
+  const ASK_MODEL = "deepseek-v4.1-flash";
+
+  let modelCache = null;
+
+  window.Cloud = {
+    raw: cloud,
+    auth: cloud.auth,
+
+    /* ---------- 认证 ---------- */
+    async session() {
+      try {
+        const { data } = await cloud.auth.getSession();
+        return data || null;
+      } catch (e) { return null; }
+    },
+    sendOtp: (phone) => cloud.auth.sendOtp({ phone }),
+    verifyOtp: (p) => cloud.auth.verifyOtp(p),
+    signInWithPassword: (phone, password) => cloud.auth.signInWithPassword({ phone: phone, password: password }),
+    resetPassword: (oldPassword, newPassword) => cloud.auth.resetPasswordForOld({ oldPassword: oldPassword || "", newPassword: newPassword }),
+    /* 手机号 + 短信验证码 → 设新密码（账号没密码时也能用） */
+    async sendResetCode(phone) {
+      const j = await authPost("/v1/verification", { phone_number: normPhone(phone), usage: "PASSWORD_RESET", target: "USER" });
+      if (!j.verification_id) throw new Error("没拿到验证码凭据，稍后再试");
+      return j.verification_id;
+    },
+    async resetPasswordByCode(phone, code, verificationId, newPassword) {
+      const v = await authPost("/v1/verification/verify", { verification_id: verificationId, verification_code: String(code) });
+      const token = v.verification_token;
+      if (!token) throw new Error("验证码不对或已过期");
+      await authPost("/v1/reset", { phone_number: normPhone(phone), new_password: newPassword, verification_token: token });
+      // 改完密码顺手用新密码登一次，避免旧会话被服务端踢掉
+      try { await cloud.auth.signInWithPassword({ phone: normPhone(phone), password: newPassword }); } catch (e) {}
+      return true;
+    },
+    signOut: () => cloud.auth.signOut(),
+    onAuthChange: (fn) => cloud.auth.onAuthStateChange(fn),
+
+    /* ---------- 数据库 ---------- */
+    async select(table, build) {
+      let q = cloud.database.from(table).select("*");
+      if (build) q = build(q);
+      return unwrap(await q);
+    },
+    async insert(table, rows) {
+      await ensureToken();
+      return unwrap(await cloud.database.from(table).insert(rows).select());
+    },
+    /* 更新一行。拿到空返回先别急着报「没改成」，有两种完全不同的原因：
+       ① 会话过期 —— 请求以匿名身份发出，RLS（owner_id = auth.uid()）把所有行都过滤掉，
+          UPDATE 命中 0 行，返回空数组；
+       ② 这条记录云端已经没了（别处删过），本机还留着旧缓存。
+       所以先强制刷新一次会话再重试，还不行就查一下这行到底在不在，把话说准。 */
+    async update(table, patch, id) {
+      const run = () => cloud.database.from(table).update(patch).eq("id", id).select();
+      let data = unwrap(await run());
+      if (data && data.length) return data[0];
+
+      try { await cloud.auth.refreshSession(); } catch (e) {}
+      data = unwrap(await run());
+      if (data && data.length) return data[0];
+
+      /* 再看一眼身份：SDK 注入 Authorization 时，如果拿不到 access token 会**悄悄不设头**，
+         请求就变成匿名身份 —— RLS 把行全过滤掉，PATCH 命中 0 行、返回空数组，且不报错。
+         所以「能看不能改」八成就是这一条。 */
+      let tok = "";
+      try { tok = await cloud.auth.getAccessToken(); } catch (e) { tok = ""; }
+      if (!tok) throw new Error("登录状态已失效（拿不到登录凭证），请到「我的」退出后重新登录再试");
+
+      let exists = null;
+      try {
+        const rows = unwrap(await cloud.database.from(table).select("id").eq("id", id).limit(1));
+        exists = !!(rows && rows.length);
+      } catch (e) { exists = null; }
+      if (exists === false) throw new Error("这条记录云端已不存在（可能已被删除），刷新页面后再试");
+      if (exists === true) throw new Error("这行还在，但更新被拒绝：可能不是这个账号名下的记录");
+      throw new Error("连不上数据库，请刷新页面后重试");
+    },
+    /* 删除同样先刷会话重试；删不到也查一下，本来就没有就当成功（幂等） */
+    async remove(table, id) {
+      const run = () => cloud.database.from(table).delete().eq("id", id).select();
+      let data = unwrap(await run());
+      if (data && data.length) return data;
+      try { await cloud.auth.refreshSession(); } catch (e) {}
+      data = unwrap(await run());
+      return data || [];
+    },
+    async upsert(table, rows, onConflict) {
+      await ensureToken();
+      let q = cloud.database.from(table).upsert(rows, onConflict ? { onConflict } : undefined);
+      return unwrap(await q.select());
+    },
+
+    /* ---------- 文件 ---------- */
+    /* 截图只用来识别，识别完就丢 —— 不做凭证留档（省存储，也不必维护查看入口） */
+
+    /* ---------- 大模型（仅流式） ---------- */
+    async models() {
+      if (modelCache) return modelCache;
+      const list = await cloud.llm.models.list();
+      const arr = Array.isArray(list) ? list : (list && Array.isArray(list.data) ? list.data : []);
+      modelCache = arr.filter((m) => m && m.disabled !== true);
+      return modelCache;
+    },
+    /* 是否支持看图 */
+    async visionModel() {
+      const models = await this.models();
+      return models.find((m) => m.supportsImages === true) || null;
+    },
+    async ask(prompt, system, imageDataUrl) {
+      const models = await this.models();
+      if (!models.length) throw new Error("当前没有可用模型（模型清单为空）");
+      // 记账解析固定用这个模型；清单里找不到就退回清单第一个（Auto）
+      const want = ASK_MODEL;
+      let model = models.find((m) => m.id === want && (!imageDataUrl || m.supportsImages === true)) || null;
+      if (!model && imageDataUrl) {
+        model = models.find((m) => m.supportsImages === true) || null;
+        if (!model) throw new Error("当前没有支持看图的模型，请改用文字描述");
+      }
+      if (!model) model = models[0];
+      const userContent = imageDataUrl
+        ? [
+            { type: "text", text: prompt },
+            { type: "image_url", image_url: { url: imageDataUrl } }
+          ]
+        : prompt;
+      let text = "";
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 60000);
+      const stream = cloud.llm.chat.completions.create({
+        model: model.id,
+        messages: [
+          { role: "system", content: system || "你是一名中文理财助理，回答简短、只基于给定数据，不编造。" },
+          { role: "user", content: userContent }
+        ],
+        stream: true,
+        signal: ac.signal
+      });
+      try {
+        for await (const chunk of stream) {
+          const d = chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
+          if (d && d.content) text += d.content;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!text && ac.signal.aborted) throw new Error("等太久没回（60 秒），换个更短的说法，或稍后再试");
+      return text;
+    }
+  };
+})();
