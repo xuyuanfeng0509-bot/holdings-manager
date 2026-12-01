@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.248";
-  const APP_BUILD = "2.10.248";
+  const APP_VER = "v2.10.249";
+  const APP_BUILD = "2.10.249";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -5145,12 +5145,27 @@
       return { v: got ? +s2.toFixed(2) : null, day: ks.length === 1 ? ks[0] : "",
                pv: pvg ? +pv.toFixed(2) : null };
     };
+    /* 市值下面那行改成「累计收益」= Σ(市值 − 成本)，和持仓页「持有收益」同一口径。
+       单日收益不在这里显示了 —— 配置页看的是「这一类到底赚了多少」，不是今天动了多少。 */
+    const cumOfCodes = (codes) => {
+      const set = {};
+      (codes || []).forEach((c) => { set[c] = 1; });
+      let s2 = 0, got = false;
+      held().forEach((h) => {
+        if (!set[h.code]) return;
+        got = true;
+        s2 += pnlOf(h);
+      });
+      return got ? +s2.toFixed(2) : null;
+    };
     groups.forEach((g) => {
       const p1 = dayOfCodes(g.codes);
       g.d = p1.v; g.day = p1.day; g.pv = p1.pv;
+      g.cum = cumOfCodes(g.codes);
       (g.kids || []).forEach((k) => {
         const p2 = dayOfCodes(k.codes);
         k.d = p2.v; k.day = p2.day; k.pv = p2.pv;
+        k.cum = cumOfCodes(k.codes);
       });
     });
 
@@ -5367,23 +5382,15 @@
         '<div class="cfg2-nm">' + nm + "</div>" +
         '<div class="cfg2-v"><b>' + cur.toFixed(1) + "%</b><span>" +
           (unset ? "—" : Number(tgt).toFixed(1) + "%") + "</span></div>" +
-        /* 市值上下两行：金额 + 当天盈亏，和持仓页「持有市值 / 单日收益」同一套读法。
-           整类基金的净值日同一天，才在前面写「今日」—— QDII 晚一天的不敢瞎标 */
+        /* 市值上下两行：金额 + 该类的**累计收益**（市值 − 成本），和持仓页「持有收益」同一口径。
+           2026-12-01 用户要求：原来这里显示单日收益，改成累计 —— 配置页要看的是「这类到底赚了多少」 */
         '<div class="cfg2-mv"><b>' + (opt.mv == null ? "—" : money(opt.mv)) + "</b>" +
           (function () {
-            if (opt.d == null) return "";
-            let dv = Number(opt.d) || 0;
-            let isToday = opt.dday === today();
-            /* 今天净值没动（0.00）：不挂「今日 0.00」，退回上一交易日的数（和持仓页一致） */
-            if (isToday && Math.abs(dv) < 0.0005 &&
-                opt.dv != null && Math.abs(Number(opt.dv)) >= 0.0005) {
-              dv = Number(opt.dv) || 0;
-              isToday = false;
-            }
-            const txt = Math.abs(dv) < 0.005 && dv !== 0 ? dv.toFixed(3) : n2(dv);
-            return '<span style="color:' + (Math.abs(dv) < 0.0005 ? "var(--text3)" : toneColor(dv)) + '">' +
-              (isToday ? '<em class="cfg2-tdy">今日</em>' : "") +
-              (dv > 0 ? "+" : "") + txt + "</span>";
+            if (opt.cum == null) return "";
+            const cv = Number(opt.cum) || 0;
+            const flat = Math.abs(cv) < 0.005;
+            return '<span style="color:' + (flat ? "var(--text3)" : toneColor(cv)) + '">' +
+              (cv > 0 ? "+" : "") + n2(cv) + "</span>";
           })() +
         "</div>" +
         /* 偏离和调整金额并成一列：上面状态胶囊、下面带符号的金额。
@@ -5435,7 +5442,7 @@
       html += cfgRow(g.label, "grp", gc, g.tgt, gc - Number(g.tgt), gAmt, false,
         soloCodeOf(g.keys), "data-ck", g.key,
         { foldKey: kids.length ? g.key : "", folded: folded, kidCount: kids.length,
-          mv: g.mv, d: g.d, dday: g.day, dv: g.pv });
+          mv: g.mv, cum: g.cum });
       kids.forEach((k) => {
         const c = pctOf(k.mv);
         const unset = !!k.auto && k.tgt == null;
@@ -5444,7 +5451,7 @@
         /* 子类行只展示，不可展开 —— 它下面只有一只基金，点开就是同一只 */
         html += cfgRow("↳ " + k.label, "kid", c, kt, c - kt, unset ? 0 : amountOf(k),
           unset, code, "data-lk", k.key, { parent: g.key, folded: folded, mv: k.mv,
-          user: !!k.user, d: k.d, dday: k.day, dv: k.pv });
+          user: !!k.user, cum: k.cum });
       });
     });
 
