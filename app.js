@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.249";
-  const APP_BUILD = "2.10.249";
+  const APP_VER = "v2.10.250";
+  const APP_BUILD = "2.10.250";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -7083,7 +7083,11 @@
     /* 百分比用未取整的金额算：先四舍五入到分再相除，零头会被放大成 0.02pp
        （-0.3439 取成 -0.34 再除 20 → -1.70%，支付宝是 -1.72%） */
     const winPnlRaw = vNowRaw - vStartRaw - inflow + outflow + divCash;
-    const cumPnlRaw = vNowRaw - costNow;
+    /* 累计盈亏 = 市值 − 成本 **+ 已实现**。
+       少了已实现这一段，卖出过份额的基金就会少算（实测 000000 卖了 445 份后：
+       真实累计 +2.01，只算市值−成本只得 +0.88）。帮助页 6530 行写的也是这个口径。 */
+    const realizedNow = Number(h && h.realized) || 0;
+    const cumPnlRaw = vNowRaw - costNow + realizedNow;
     const winPnl = +winPnlRaw.toFixed(2);
     const cumPnl = +cumPnlRaw.toFixed(2);
     const per = costNow > 0 ? winPnlRaw / costNow : navChg;
@@ -7158,12 +7162,16 @@
     const tagEl = $("navChartTag");
     if (tagEl) tagEl.textContent = useCum ? "" : "单位净值";
     /* 末端对齐顶部那个「累计盈亏」：逐日累加是「每天先四舍五入到分、再相加」，
-       和「市值 − 成本」会差一分钱（-8.55 vs -8.56）。收尾用真实值，两处就一致了。 */
+       和「市值 − 成本 + 已实现」会差一分钱。收尾用真实值，两处就一致了。
+       ❗这里必须带 realized：曲线是逐日累加的，卖出那天的已实现已经算在曲线里；
+       只对齐「市值 − 成本」会凭空挖掉一块，末端就往下掉（2026-12-02 用户报的
+       「最近两天都涨、最后一天却往下」就是这个）。 */
     (() => {
       const hh = (S.holdings || []).find((x) => String(x.code) === String(S.detailCode));
       const sh = Number(hh && hh.shares) || 0;
       if (useCum && cum.length && sh > 0) {
-        cum[cum.length - 1] = +((sh * (Number(hh.nav) || 0)) - (Number(hh.cost) || 0)).toFixed(2);
+        cum[cum.length - 1] = +((sh * (Number(hh.nav) || 0)) - (Number(hh.cost) || 0)
+          + (Number(hh.realized) || 0)).toFixed(2);
       }
     })();
     /* 最新记账日：美股/全球类净值晚一天，这条会比最新净值日再大一天（11-03 记的是 11-02 的跌）。
@@ -16577,6 +16585,20 @@
     ]).O;
     same("超卖：份额不会变负", OS.shares, 0);
     same("超卖：打标记", OS.overSell, true);
+
+    /* ⑤-2 累计盈亏口径：市值 − 成本 **+ 已实现**。
+       少了 realized，卖出过份额的基金会少算一块 —— 2026-12-02 用户报的
+       「最近两天都涨、曲线最后一天却往下」根因就是这个（000000 少算 1.13）。
+       构造：买 100 份花 100，卖 40 份收 50，剩 60 份按 1.2 市值 72。
+       真实赚了 22（拿到 50 + 72，投入 100），只算市值−成本只得 12。 */
+    const RT = computeLedger([
+      { code: "R", trade_type: "买入", shares: 100, amount: 100, fee: 0, trade_date: "2026-01-02" },
+      { code: "R", trade_type: "卖出", shares: 40, amount: 50, fee: 0, trade_date: "2026-02-02" }
+    ]).R;
+    near("卖出后剩余成本 60", RT.cost, 60, 0.01);
+    near("卖出后已实现 10", RT.realized, 10, 0.01);
+    near("累计盈亏 = 72−60+10 = 22（漏 realized 会得 12）",
+         72 - RT.cost + RT.realized, 22, 0.01);
 
     /* ⑥ 对话工具：中文名 → 行情代码（错一个就查不到行情） */
     same("别名 沪指 → 上证指数", quoteCodeOf("沪指"), "sh000001");
