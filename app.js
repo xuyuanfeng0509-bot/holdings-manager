@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.267";
-  const APP_BUILD = "2.10.267";
+  const APP_VER = "v2.10.268";
+  const APP_BUILD = "2.10.268";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -2767,10 +2767,14 @@
       ch.__qCur = idx;
       showRead(idx);
       try {
+        /* 手指一按上来就把边界百分比收掉（2026-12-03 用户要求）：
+           标签钉在右上/右下，曲线走到那一片时会被它压住，看不出走势。
+           graphic 用 replaceMerge 整组替换 —— 光传空数组不会删掉已有元素 */
         ch.setOption({ series: [{ id: curId(),
           markLine: { silent: true, animation: false, symbol: "none",
                       data: BASE_LINES.concat(cursorLines(idx)) },
-          markPoint: markOf(idx) }] });
+          markPoint: markOf(idx) }], graphic: [] },
+          { replaceMerge: ["graphic"] });
       } catch (e) {}
     };
     const clearCursor = () => {
@@ -2784,7 +2788,8 @@
           { id: a, markLine: { silent: true, animation: false, symbol: "none",
                                data: BASE_LINES }, markPoint: { data: [] } },
           { id: b, markLine: { data: [] }, markPoint: { data: [] } }
-        ] });
+        ], graphic: edgeLabels },
+          { replaceMerge: ["graphic"] });
       } catch (e) {}
     };
     ch.__qSet = setCursor;
