@@ -61,7 +61,7 @@ input,select{font-family:inherit;font-size:16px}
      切页过渡的 ghost 是 #view 的 cloneNode，克隆时 id 会被摘掉，
      用 #view 选择器定义的变量在快照里就失效，整张表会塌成一列（切换瞬间闪一下）。
      .wrap 是 class，克隆后还在。 */
-  --barcols:minmax(86px,118px) 46px 36px minmax(62px,1fr) 58px}
+  --barcols:minmax(86px,118px) repeat(3,minmax(0,1fr))}
 @media(min-width:900px){
   .wrap{max-width:760px;padding:0 24px;--pad:24px}
   body{padding-bottom:0}
@@ -318,7 +318,9 @@ body{overscroll-behavior-y:contain}
 /* 列表：外层统一网格，所有行共用列宽 —— 名称列 = 最宽的那个名字，
    这样占比数字紧贴文字，右端又全部对齐在同一条竖线上 */
 /* 列宽只在这里定义一次：数据行和吸顶表头都读它 */
-/* 5 列：产品名称 / 持仓配置 / 15 日走势 / 持有市值·单日收益 / 持有收益·收益率
+/* 4 列：产品名称 / 占总额·配置 / 持有市值·单日收益 / 持有收益·收益率
+   名称列自适应（86–118px），其余三列等分剩下的宽度。
+   15 日迷你走势那条线 2026-12-03 按用户要求删掉了，腾出的空间分给这三列。
    （--barcols 定义在 .wrap 上，见文件开头） */
 /* 左右负边距 + 同值内边距：分隔线一直画到卡片两边，和吸顶表头那条一样长 */
 .barlist{display:block;margin:0 -12px;padding:0 12px}
@@ -361,7 +363,6 @@ body{overscroll-behavior-y:contain}
 .bar-row.g1{padding-top:10px}
 .tree{color:var(--text3);margin-right:2px;font-size:10px;opacity:.75}
 /* 7 日走势缩略图：36px 一格，不标表头 */
-.bar-spark{width:36px;height:14px;display:flex;align-items:center;justify-content:flex-end}
 /* 名称写全称：列宽固定成「易方达安心回报债券A」那么宽，放不下的自动换行（不截断） */
 .bar-nm{font-size:11.5px;color:var(--text2);text-align:left;min-width:0;
   line-height:1.3;white-space:normal;overflow:hidden}
@@ -502,25 +503,31 @@ body{overscroll-behavior-y:contain}
   letter-spacing:.02em;padding:2px 0 6px}
 /* 有相关基金时，标题行兼作表头：和下面的数据行共用同一套列宽，
    标签正好各压在自己那列上；没匹配到基金时不摆列名（下面会显示提示语） */
-.qf-h.hascols{display:grid;grid-template-columns:minmax(0,1fr) 40px 64px 56px;
+.qf-h.hascols{display:grid;grid-template-columns:minmax(0,1fr) 62px 58px 56px;
   gap:9px;align-items:center;text-align:right;
   padding:2px 0 6px;border-bottom:1px solid var(--line)}
 .qf-ht{display:flex;align-items:center;gap:5px;min-width:0;text-align:left}
 .qf-ht>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .qf-h.hascols>div:not(.qf-ht){font-size:10px;white-space:nowrap;letter-spacing:0}
-/* 第 2 列是折线（铺满 40px），标签居中才对着图心；后两列是数字，右对齐 */
-.qf-h.hascols>div:nth-child(2){text-align:center}
+/* 后三列都是数字，统一右对齐（第 2 列原来是 15 日折线，已改成单日收益） */
+.qf-h.hascols>div:nth-child(2){text-align:right}
 .qf-add{width:20px;height:20px;padding:0;border:0;background:none;color:var(--blue);
   display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
   -webkit-tap-highlight-color:transparent;border-radius:50%}
 .qf-add:active{background:var(--blue-soft)}
-.qf-row{display:grid;grid-template-columns:minmax(0,1fr) 40px 64px 56px;
+.qf-row{display:grid;grid-template-columns:minmax(0,1fr) 62px 58px 56px;
   gap:9px;align-items:center;text-align:right;
   padding:9px 0;border-bottom:1px solid var(--line)}
 .qf-row>div:first-child{text-align:left}
-/* 中间那格是 15 日净值走势，和持仓页同一个画法 */
-/* 折线本身正好 40px = 列宽，居中放（原来靠右会留 0 但表头居中就对不上了） */
-.qf-spark{display:flex;align-items:center;justify-content:center;height:16px}
+/* 第 2 列：单日收益（与持仓页同一口径，有最新净值就显示「今日」，否则「昨日」） */
+.qf-day{display:flex;flex-direction:column;align-items:flex-end;gap:1px;line-height:1.2;min-width:0}
+/* 第一行：标签在前、金额在后（2026-12-03 用户要求） */
+.qf-day b{display:flex;align-items:baseline;gap:3px;font-size:11.5px;font-weight:600;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.qf-day b span{font-size:9px;color:var(--text3);font-weight:500}
+.qf-day b em{font-style:normal;font-weight:600}
+/* 第二行：单日收益率 */
+.qf-day>span{font-size:9.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .qf-row:last-child{border-bottom:0}
 .qf-nm{display:flex;flex-direction:column;min-width:0;line-height:1.25}
 /* 基金全称偏长，给两行；只给一行的话「摩根纳斯达克100指数(QDII)A」会被截掉 */

@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.252";
-  const APP_BUILD = "2.10.252";
+  const APP_VER = "v2.10.257";
+  const APP_BUILD = "2.10.257";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -2045,13 +2045,28 @@
        这个阈值卡在「午休 90 分钟」和「隔夜十几个小时」之间，A股/港股的午休不会被切，
        而美股 05:00 → 22:30（17.5h）、A股 15:00 → 次日 09:30（18.5h）都能切开。
        不用日历日期：美股一个交易日横跨两个日期；也不用「时间倒退」：美股下一天是往前跳的。 */
+    /* 一个「交易日」怎么切：按日期分，但 **20:00 之后算下一个工作日**。
+       上金所的交易日 = 前一日夜盘（20:00→次日 02:30）+ 当日日盘（09:01→15:30），
+       中间两次休市（15:30→20:00 是 270 分钟、02:30→09:01 是 391 分钟）都超过原来
+       100 分钟的阈值，于是 5 天被切成 9 段，看起来「像 10 日、断开不连续」
+       （2026-12-03 用户报的黄金五日图问题）。
+       A股 / 港股没有夜盘，按日期切和以前完全一样。
+       周五夜盘顺延到周一 —— 上金所周五晚上那场是下周一的交易日。 */
     const fiveDays = () => {
+      const pad = (n) => String(n).padStart(2, "0");
+      const dayOf = (ts) => {
+        const s = String(ts || "");
+        const d = new Date(s.slice(0, 10) + "T00:00:00");
+        if (!isFinite(d.getTime())) return "";
+        if (Number(s.slice(11, 13)) >= 20) d.setDate(d.getDate() + 1);
+        while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+        return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+      };
       const idx = [];
-      let lastMs = 0;
+      let cur = "";
       (t.pts || []).forEach((p, i) => {
-        const ms = Date.parse(String(p.ts || "").replace(" ", "T") + ":00");
-        if (!i || !isFinite(ms) || ms - lastMs > 100 * 60000) idx.push(i);
-        if (isFinite(ms)) lastMs = ms;
+        const k = dayOf(p.ts);
+        if (!i || !k || k !== cur) { idx.push(i); cur = k; }
       });
       return idx;
     };
@@ -2731,6 +2746,31 @@
     /* 手工表 + 名称关键词匹配，去重后一起显示（纯本地，不用等网络） */
     const relCodes = Array.from(new Set(relatedFundCodes(q)));
     const relFunds = relCodes.map((c) => holdMap[c]).filter(Boolean);
+    /* 第二列：单日收益（2026-12-03 用户要求把 15 日折线换掉）。
+       口径和持仓页 dayCellOf 完全一致：有最新净值的显示「今日」，
+       今天为 0（净值没动）就退回上一交易日显示「昨日」，都没有就写「待更新」。
+       这样能直接对标「这只基金今天涨了多少 vs 指数涨了多少」。
+       ★ 必须在 fundsHtml 之前定义 —— const 有暂时性死区，写在使用后面会直接报错 */
+    const qdPnl = lastDayPnl();
+    const qDayCell = (h) => {
+      const raw = qdPnl(h.code);
+      if (raw == null) return '<b style="color:var(--text3);font-weight:500">待更新</b>';
+      let dv = Number(raw) || 0;
+      let isToday = qdPnl.dateOf(h.code) === today();
+      if (isToday && Math.abs(dv) < 0.0005) {
+        const pv = qdPnl.prevOf(h.code);
+        if (pv && Math.abs(Number(pv.pnl)) >= 0.0005) { dv = Number(pv.pnl); isToday = false; }
+      }
+      const v = val(h);
+      const rate = v > 0 ? dv / v * 100 : 0;
+      const col = Math.abs(dv) < 0.005 ? "var(--text3)" : toneColor(dv);
+      const rc = Math.abs(rate) < 0.005 ? "var(--text3)" : toneColor(rate);
+      /* 第一行「今日 -3.62」（标签在前），第二行收益率 */
+      return "<b><span>" + (isToday ? "今日" : "昨日") + "</span>" +
+        '<em style="color:' + col + '">' + (dv > 0 ? "+" : "") + n2(dv) + "</em></b>" +
+        '<span style="color:' + rc + '">' + (rate > 0 ? "+" : "") + rate.toFixed(2) + "%</span>";
+    };
+
     /* 只要有持仓就摆出这张卡：自动没匹配到时也得留个入口手动加 */
     const fundsHtml = !held().length ? ""
       : '<div class="card qfunds">' +
@@ -2745,7 +2785,7 @@
               "</button>" +
             "</div>" +
             (relFunds.length
-              ? "<div>15\u65e5</div><div>\u6301\u6709\u5e02\u503c</div><div>\u6536\u76ca</div>"
+              ? "<div>\u5355\u65e5</div><div>\u6301\u6709\u5e02\u503c</div><div>\u6536\u76ca</div>"
               : "") +
           "</div>" +
           (relFunds.length ? "" : '<div class="empty" style="padding:12px 0 8px">\u8fd8\u6ca1\u5339\u914d\u5230\u76f8\u5173\u57fa\u91d1\uff0c\u70b9\u53f3\u4e0a\u89d2 + \u624b\u52a8\u52a0\u5165</div>') +
@@ -2755,7 +2795,7 @@
             const v = val(h), pf = pnlOf(h), rt = rateOf(h) * 100;
             return '<div class="qf-row" data-fund="' + esc(h.code) + '">' +
               '<div class="qf-nm"><b>' + esc(h.name || h.code) + "</b><span>" + esc(h.code) + "</span></div>" +
-              '<div class="qf-spark">' + sparkline(h.code, 40, 16) + "</div>" +
+              '<div class="qf-day">' + qDayCell(h) + "</div>" +
               '<div class="qf-v"><b>' + n2(v) + "</b></div>" +
               '<div class="qf-r"><b style="color:' + toneColor(pf) + '">' + signed(pf) + "</b>" +
                 '<span style="color:' + toneColor(rt) + '">' + (rt > 0 ? "+" : "") + rt.toFixed(2) + "%</span></div>" +
@@ -3219,6 +3259,10 @@
       el.onclick = () => {
         S.qCode = el.dataset.q;
         S.qTrend = null;
+        /* 五日也必须清 —— 它缓存的是「上一只标的」的五日分时。
+           不清的话点「五日」时 `!S.qFive` 为假，直接把上一只的图贴过来
+           （2026-12-03 实测：先看黄金再看中证A500，图上显示的是金价 804 元 + 夜盘 22:05） */
+        S.qFive = null;
         S.qMode = "minute";
         S.qKl = { day: null, week: null, month: null };
         S.qGen = (S.qGen || 0) + 1;
@@ -3390,8 +3434,10 @@
     const goQuote = (q) => {
       S.qCode = q;
       S.qTrend = null;
-      /* 每次从自选进来都回到分时，并清掉上一只的 K 线缓存 ——
-         不然上次停在月K，点进来还停在月K，看到的是上一只的周期 */
+      /* 每次从自选进来都回到分时，并清掉上一只的 K 线 **和五日** 缓存 ——
+         不然上次停在月K，点进来还停在月K；不清五日的后果更严重：
+         点「五日」会直接显示上一只标的的走势（2026-12-03 实测黄金串到中证A500） */
+      S.qFive = null;
       S.qMode = "minute";
       S.qKl = { day: null, week: null, month: null };
       S.qGen = (S.qGen || 0) + 1;
@@ -6311,16 +6357,14 @@
       '<div class="bar-row ' + cls + '">' +
       '<div class="bar-nm">' + (tree ? '<span class="tree">' + tree + "</span>" : "") + esc(o.label) + "</div>" +
       pctCell(o) +
-      '<div class="bar-spark"></div>' +
       amtCell(o) +
       retCell(o) + "</div>";
 
-    // 基金行：全称 + 配置 + 15 日走势 + 持有市值/单日收益 + 持有收益/率，可点进详情
+    // 基金行：全称 + 配置 + 持有市值/单日收益 + 持有收益/率，可点进详情
     const fundRow = (x) =>
       '<div class="bar-row g3" data-code="' + esc(x.h.code) + '">' +
       '<div class="bar-nm"><span class="tree">└</span>' + esc(x.h.name || x.h.code) + "</div>" +
       pctCell(x) +
-      '<div class="bar-spark">' + sparkline(x.h.code, 36, 14) + "</div>" +
       amtCell(x) +
       retCell(x) +
       tipRow(x.h) + "</div>";
@@ -6330,7 +6374,6 @@
       '<div class="bar-row" data-code="' + esc(x.h.code) + '">' +
       '<div class="bar-nm">' + esc(x.h.name || x.h.code) + "</div>" +
       pctCell(x) +
-      '<div class="bar-spark">' + sparkline(x.h.code, 36, 14) + "</div>" +
       amtCell(x) +
       retCell(x) +
       tipRow(x.h) + "</div>";
@@ -6366,7 +6409,6 @@
       'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4l3 3 3-3"/></svg>' +
       "</button></div>" +
       '<div class="c">占<br>总额</div>' +
-      '<div class="r">15日</div>' +
       '<div class="r">持有市值<br>单日收益</div>' +
       '<div class="r">持有收益<br>收益率</div></div>';
 
