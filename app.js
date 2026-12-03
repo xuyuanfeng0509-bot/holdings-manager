@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.260";
-  const APP_BUILD = "2.10.260";
+  const APP_VER = "v2.10.265";
+  const APP_BUILD = "2.10.265";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -2387,33 +2387,102 @@
     const legsBar = $("qLegs");
     if (legsBar) legsBar.style.display = (!isK && (hasAvg || pre)) ? "flex" : "none";
 
-    const mainSeries = isK
-      ? { id: "qm", type: "candlestick", data: ys, xAxisIndex: 0, yAxisIndex: 0,
-          itemStyle: { color: C_UP, color0: C_DOWN, borderColor: C_UP,
-                       borderColor0: C_DOWN, borderWidth: 1 } }
+    /* K 线太密就改画收盘价折线（2026-12-03 用户要求）。
+       手机屏宽 360~412，绘图区约 350~400px：
+       默认 60 根 → 每根 6px 上下，蜡烛实体 3px 出头，红绿看得清；
+       双指缩到底 180 根 → 每根只有 2px 出头，实体连一个像素都占不满，
+       红绿连成一片毛刺，既看不出单根形态也看不出趋势 —— 这时候一条收盘价线更直观。
+       阈值取 4：60 根（6px）留蜡烛，180 根（2px）切折线，中间不来回抖。 */
+    const KBAR_MIN = 4;                       // 每根不足 4px 就切折线
+    const kPlotW = () => Math.max(120, (ch.getWidth() || 336) - 10);   // 减 grid 左右留白
+    const kVisN = (s0, e0) => {               // 当前缩放区间里可见多少根
+      const m = xs.length - 1;
+      if (m < 1) return Math.max(1, xs.length);
+      const i0 = Math.floor(s0 / 100 * m), i1 = Math.ceil(e0 / 100 * m);
+      return Math.max(1, i1 - i0 + 1);
+    };
+    const closeYs = isK ? t.rows.map((r) => r.c) : null;
+    /* 折线模式的 Y 轴：直接取全部收盘价的最高 / 最低，**不打 padding** ——
+       和分时图一个道理，数据顶到画布上下边，中间不留白。
+       （蜡烛模式仍用含影线的 lo/hi，因为蜡烛实体要上下都有空间） */
+    /* 先滤掉缺失值：某根收盘价是 null/NaN 时 Math.min 会得到 NaN，整条轴就废了。
+       一个有效值都没有（理论上不会）就退回含影线的 lo/hi */
+    const cVals = isK ? closeYs.filter((v) => isFinite(v)) : [];
+    const cLo = (isK && cVals.length) ? Math.min.apply(null, cVals) : lo;
+    const cHi = (isK && cVals.length) ? Math.max.apply(null, cVals) : hi;
+    const cSpan = cHi - cLo;
+    const cStep = cSpan > 0 ? cSpan / 4 : Math.abs(cHi || 1) * 0.002;
+    let kLineMode = false;                    // 当前是不是折线
+    const volBar = { type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: volData, barWidth: "62%",
+                     itemStyle: { color: (p) => volCol[p.dataIndex] } };
+    /* 蜡烛和折线**各建一个系列，靠 data 空/满来切换，绝不换类型**。
+       2026-12-03 踩过的坑：在 datazoom 回调里 replaceMerge 换 series 类型，
+       ECharts 内部会残留旧系列的 componentIndex，直接抛
+       "Cannot read properties of undefined (reading 'getItemModel')" 整页报错。
+       只改 data 不动类型，内部实例不重建，就没有这个问题。 */
+    const candleS = isK ? { id: "qm", type: "candlestick", data: ys, xAxisIndex: 0, yAxisIndex: 0,
+                            itemStyle: { color: C_UP, color0: C_DOWN, borderColor: C_UP,
+                                         borderColor0: C_DOWN, borderWidth: 1 } } : null;
+    /* 折线：收盘价连线，细线 + 极淡填充，只交代趋势，不跟量柱抢注意力 */
+    const closeLineS = isK ? { id: "qkl", type: "line", data: [], symbol: "none",
+                               xAxisIndex: 0, yAxisIndex: 0, silent: true,
+                               lineStyle: { width: 1.2, color: col },
+                               areaStyle: { color: col + "12" } } : null;
+    const mainSeries = isK ? candleS
       : { id: "qm", type: "line", data: ys, symbol: "none", xAxisIndex: 0, yAxisIndex: 0,
-          /* 中间偶尔缺一两分钟（数据源没给），连起来；末尾的空白是「还没到」，不受影响。
-             五日图反过来：空格是「换了一天」，必须断开，否则会拉出一条跨日的竖线 */
-          connectNulls: !isFive,
-          /* 1px：分时的细节都藏在小波动里，线越细走势越清楚（面积填充已经给了重量） */
-          lineStyle: { width: 1, color: col },
-          /* 下边界现在就等于当日最低（没有额外余量），直接用 "start" 铺到底：
-             既不会渗到最低线外面，也不会因为数值 origin 的舍入在底部留一条白边 */
-          areaStyle: { color: col + "1F", origin: "start" },
-          /* 五日图用竖线把每一天隔开；单日分时画昨收横线。
-             分隔线用 #C2CBD9：比网格线（#E6EBF2）深一档才在粉色填充区里看得见，
-             再深（#AFB9C9）就抢曲线了 —— 实拍对比定下来的 */
-          markLine: { silent: true, animation: false, symbol: "none",
-                      lineStyle: { type: [4, 4], color: "#C2CBD9", width: 1 },
-                      label: { show: false },
-                      data: BASE_LINES } };
+        /* 中间偶尔缺一两分钟（数据源没给），连起来；末尾的空白是「还没到」，不受影响。
+           五日图反过来：空格是「换了一天」，必须断开，否则会拉出一条跨日的竖线 */
+        connectNulls: !isFive,
+        /* 1px：分时的细节都藏在小波动里，线越细走势越清楚（面积填充已经给了重量） */
+        lineStyle: { width: 1, color: col },
+        /* 下边界现在就等于当日最低（没有额外余量），直接用 "start" 铺到底：
+           既不会渗到最低线外面，也不会因为数值 origin 的舍入在底部留一条白边 */
+        areaStyle: { color: col + "1F", origin: "start" },
+        /* 五日图用竖线把每一天隔开；单日分时画昨收横线。
+           分隔线用 #C2CBD9：比网格线（#E6EBF2）深一档才在粉色填充区里看得见，
+           再深（#AFB9C9）就抢曲线了 —— 实拍对比定下来的 */
+        markLine: { silent: true, animation: false, symbol: "none",
+                    lineStyle: { type: [4, 4], color: "#C2CBD9", width: 1 },
+                    label: { show: false },
+                    data: BASE_LINES } };
+    /* 切模式：只改 data，系列实例和 id 都不动。
+       万一还是抛错，就设 kModeFail 从此不再尝试 —— 宁可一直是蜡烛，
+       也不能每次捏合都往控制台扔一个错、把整页顶成报错条。 */
+    let kModeFail = false;
+    const setKMode = (lineMode) => {
+      if (!isK || kModeFail || lineMode === kLineMode) return;
+      try {
+        /* 两个系列的 markLine/markPoint 一起清：切模式时旧游标留在被清空的系列上，
+           下一次 mousemove 就会去取不存在的数据项而报错。
+           Y 轴也跟着切：折线只用收盘价，范围收到收盘价的最高/最低（顶满画布）；
+           蜡烛要把影线算进去，回到 lo/hi。
+           上下边界线（xAxis[0] 底边、xAxis[2] 顶边）只在折线模式显示 ——
+           线顶到边上了，得有一条实线告诉看的人「这就是最高/最低」。 */
+        const bd = { show: lineMode, lineStyle: { color: "#8B97A8", width: 1 } };
+        ch.setOption({
+          series: [
+            { id: "qm", data: lineMode ? [] : ys,
+              markLine: { data: [] }, markPoint: { data: [] } },
+            { id: "qkl", data: lineMode ? closeYs : [],
+              markLine: { data: [] }, markPoint: { data: [] } }
+          ],
+          yAxis: [{ min: lineMode ? cLo : lo, max: lineMode ? cHi : hi,
+                    interval: lineMode ? cStep : step }],
+          xAxis: [{ axisLine: bd }, {}, { axisLine: bd }]
+        });
+        kLineMode = lineMode;               // 成功才算数，失败不污染状态
+        /* 手指还按着就按原位置补一次游标 */
+        if (ch.__qCur != null && ch.__qSet) ch.__qSet(ch.__qCur);
+      } catch (e4) { kModeFail = true; }
+    };
 
     /* K 线缩放：同一只标的、同一周期才沿用上次的区间；换标的或换周期回到全貌 */
     const zPrev = ch.__kZoom;
     const zKeep = isK && zPrev && zPrev.q === S.qCode && zPrev.mode === mode;
     /* 默认只显示最近 60 根：336px ÷ 60 = 5.6px/根，蜡烛实体约 3.4px，红绿看得清。
-       数据本身取到 120 根，想看更早的双指缩出去即可。
-       三个周期都是 60 根 → 视觉密度一致，但覆盖 3 个月 / 1.2 年 / 5 年，每级 4 倍 */
+       数据本身取到 180 根，想看更早的双指缩出去即可。
+       三个周期默认都画 60 根 → 视觉密度一致，覆盖 3 个月 / 1.2 年 / 5 年，每级 4 倍；
+       缩到底能看到 8.5 个月 / 3.5 年 / 15 年 */
     const KVIS = 60;
     const dStart = (isK && t.rows && t.rows.length > KVIS)
       /* 精度留 4 位：toFixed(2) 会把 50.4202 舍成 50.42，
@@ -2509,7 +2578,15 @@
                      alignMinLabel: "left", alignMaxLabel: "right",
                      interval: Math.max(0, Math.ceil(xs.length / 5) - 1) };
           })() }
-      ].concat((!isK && !isFive) ? [
+      ].concat(isK ? [
+        /* K 线：顶边单独一条轴，只为了折线模式下画「最高点」那条实线 ——
+           和分时同一套办法，轴线不会被 grid 裁剪，markLine 会。
+           蜡烛模式下 axisLine 是关的（由 setKMode 控制），平时看不见。
+           放数组末尾，避免把量柱的 xAxisIndex 挤到别的轴上 */
+        { type: "category", gridIndex: 0, data: xs, position: "top", silent: true,
+          axisLine: { show: false, lineStyle: { color: "#8B97A8", width: 1 } },
+          axisTick: { show: false }, axisLabel: { show: false }, splitLine: { show: false } }
+      ] : (!isK && !isFive) ? [
         /* 顶边单独一条 x 轴，只为了画那条横线：图顶就是当日最高，
            轴线自带、不会被裁，也不用给 Y 轴留任何余量。
            必须放在数组末尾，否则会把量柱的 xAxisIndex 挤到别的轴上 */
@@ -2532,6 +2609,8 @@
           axisLabel: { show: false }, splitLine: { show: false } }
       ],
       series: [mainSeries]
+        /* K 线：再把收盘价折线挂上去，初始 data 为空（不画），缩得太密时才填 */
+        .concat(isK ? [closeLineS] : [])
         /* 均价线（东财那条橙线）：东财分时自带均价，腾讯要用「累计额÷累计量」算，
            指数算不出来就给 null，这条线自然不画 */
         .concat(hasAvg ? [{ id: "qavg", type: "line", data: avgYs, symbol: "none",
@@ -2541,10 +2620,14 @@
           itemStyle: { color: (p) => volCol[p.dataIndex] } }])
     }, true);
 
-    /* ---------- K 线缩放后重算 Y 轴 ----------
-       光放大 X 只是把曲线横向拉开、纵向照样压扁；Y 范围得按「可见那几根」重算。
-       datazoom 拖动时连续触发，用 rAF 合并成每帧一次，只 merge yAxis 不动别的。 */
+    /* ---------- K 线缩放 ----------
+       **Y 轴不跟着缩放重算**（2026-12-03 用户要求）：上下边界始终是全部数据的
+       最高/最低，和分时图的固定顶点一个道理 —— 缩放只横向放大，线的高度不变。
+       以前按「可见那几根」重算，缩到哪就顶满到哪，同一批数据缩两次高度就不一样，
+       看着像数据本身在变。代价：放到很窄的区间时波动会显得平，这是固定的必然结果。 */
     ch.__kCtx = { q: S.qCode, mode: mode };
+    /* 一进来就已经太密（窄屏 / 数据特别多）：直接以折线呈现，不必等用户缩 */
+    if (isK) setKMode(kPlotW() / kVisN(zStart, zEnd) < KBAR_MIN);
     let kRaf = 0;
     ch.__kSync = (s0, e0) => {
       if (!isK || !t.rows || !t.rows.length) return;
@@ -2552,18 +2635,9 @@
       kRaf = requestAnimationFrame(() => {
         kRaf = 0;
         try {
-          const m = t.rows.length - 1;
-          const i0 = Math.max(0, Math.floor(s0 / 100 * m));
-          const i1 = Math.min(m, Math.ceil(e0 / 100 * m));
-          const vis = t.rows.slice(i0, i1 + 1);
-          if (!vis.length) return;
-          let a = Infinity, b = -Infinity;
-          for (let j = 0; j < vis.length; j++) {
-            if (vis[j].l < a) a = vis[j].l;
-            if (vis[j].h > b) b = vis[j].h;
-          }
-          const rr = niceRange(a, b);
-          ch.setOption({ yAxis: [{ min: rr.min, max: rr.max, interval: rr.interval }] }, false);
+          /* 只判断密度：缩到每根不足 4px 就换成收盘价折线，放大回来又变回蜡烛。
+             setKMode 内部只改 data，不动系列类型，捏合过程中来回跨阈值也不会出问题 */
+          setKMode(kPlotW() / kVisN(s0, e0) < KBAR_MIN);
         } catch (e3) { /* 实例已销毁，忽略 */ }
       });
     };
@@ -2653,6 +2727,10 @@
       for (let i = n - 1; i >= 0; i--) if (ys[i] != null) return i;
       return n - 1;
     })();
+    /* 游标画在哪个系列上：折线模式下 qm（蜡烛）的 data 是空的，
+       再往它身上挂 markPoint 会让 ECharts 去取第 i 条数据 → undefined.getItemModel 崩掉。
+       所以跟着当前模式走：蜡烛挂 qm，折线挂 qkl。 */
+    const curId = () => (isK && kLineMode ? "qkl" : "qm");
     const setCursor = (i) => {
       const idx = Math.max(0, Math.min(n - 1, i));
       /* 滑到还没到的时刻（右侧空白）：不画游标，直接跳过 —— valAt 会是 null */
@@ -2660,7 +2738,7 @@
       ch.__qCur = idx;
       showRead(idx);
       try {
-        ch.setOption({ series: [{ id: "qm",
+        ch.setOption({ series: [{ id: curId(),
           markLine: { silent: true, animation: false, symbol: "none",
                       data: BASE_LINES.concat(cursorLines(idx)) },
           markPoint: markOf(idx) }] });
@@ -2670,10 +2748,14 @@
       ch.__qCur = null;
       showRead(lastLive);
       try {
-        ch.setOption({ series: [{ id: "qm",
-          markLine: { silent: true, animation: false, symbol: "none",
-                      data: BASE_LINES },
-          markPoint: { data: [] } }] });
+        /* 当前系列恢复基线，另一个清空 —— 空 data 的系列上不要留 markLine，
+           切模式后那些标记会指向不存在的数据项 */
+        const a = curId(), b = a === "qm" ? "qkl" : "qm";
+        ch.setOption({ series: [
+          { id: a, markLine: { silent: true, animation: false, symbol: "none",
+                               data: BASE_LINES }, markPoint: { data: [] } },
+          { id: b, markLine: { data: [] }, markPoint: { data: [] } }
+        ] });
       } catch (e) {}
     };
     ch.__qSet = setCursor;
@@ -2944,9 +3026,11 @@
 
     /* 四种视图：分时 / 日K / 周K / 月K。后三种都是 K 线，只是周期和根数不同 */
     const KLAB = { day: "\u65e5K", week: "\u5468K", month: "\u6708K" };
-    /* 三个周期统一取 120 根：日K≈5.7 个月、周K≈2.3 年、月K≈10 年，每级约 4 倍。
-       以前是 120/100/60，各取了个整数，导致每根 K 线的像素宽度差一倍（日K 仅 2.8px） */
-    const KLMT = { day: 120, week: 120, month: 120 };
+    /* 三个周期统一取 180 根：日K≈8.5 个月、周K≈3.5 年、月K≈15 年，每级约 4 倍。
+       默认只画最近 60 根（见 KVIS），双指缩出去最多能看到 180 根。
+       180 是 2026-12-03 用户定的：120 根缩到底也就小半年，回头看周K 只够 2 年，
+       想比对上一轮周期不够用。 */
+    const KLMT = { day: 180, week: 180, month: 180 };
     const KLT = { day: 101, week: 102, month: 103 };
 
     const paint = () => {
