@@ -641,7 +641,7 @@ body{overscroll-behavior-y:contain}
 .qlegs .qleg i{display:block;flex:0 0 11px;width:11px;height:2px;border-radius:1px}
 .qlegs .qleg i.l-avg{background:#F0A030}
 .qlegs .qleg i.l-pre{background:repeating-linear-gradient(90deg,#8FA0B5 0 3px,rgba(143,160,181,0) 3px 5px)}
-.qchart{height:214px;width:100%}
+.qchart{height:214px;width:100%;touch-action:none}   /* 双指手势归自己处理，别让浏览器抢去缩放页面 */
 /* 还没拿到分时（场外基金 / 没数据）时别杵一块 228px 的空图 */
 .qchart.pending{height:88px}
 .qmsg{font-size:11px;color:var(--text3);text-align:center;padding:2px 0 4px}
