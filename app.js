@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.257";
-  const APP_BUILD = "2.10.257";
+  const APP_VER = "v2.10.260";
+  const APP_BUILD = "2.10.260";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -1908,6 +1908,10 @@
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || ""));
     return m ? Number(m[1]) * 60 + Number(m[2]) : null;
   };
+  /* 轴上中间那格用的「已开盘多久」：< 1 小时报分钟，超过报小时 + 分 */
+  const fmtDur = (m) => (m <= 0 ? "刚开盘"
+    : m < 60 ? (m + " 分钟")
+    : (Math.floor(m / 60) + " 小时" + (m % 60 ? " " + (m % 60) + " 分" : "")));
   /* 返回 { labels: 每格时间文字, at(分钟) → 第几格 | null } */
   function trendSlots(q, pts) {
     const code = String(q || "");
@@ -1935,10 +1939,26 @@
       const labels = [];
       for (let i = 0; i <= max; i++) labels.push(hhmmOf(570 + i));
       const mi = Math.round(max / 2);
+      /* 中间那格改成「美东 09:51 · 已开盘 21 分钟」（2026-12-03 用户要求）：
+         原来只写「美东时间」，字小又不告诉人现在走到哪儿，容易把 X 轴当成北京时间。
+         已走多久 = 最后一个点在轴上落到第几格。 */
+      let midTxt = "\u7f8e\u4e1c\u65f6\u95f4";
+      const lastT = pts.length ? minOf(pts[pts.length - 1].t) : null;
+      if (lastT != null) {
+        const walked = (lastT - o + 1440) % 1440;
+        if (walked >= 0 && walked <= max) {
+          /* 这条只给盘中看：收盘后右上角已经有「已收盘」了，
+             中间格再写一遍是重复，退回原来的「美东时间」——
+             那行本来就是提示时区，跟开没开盘无关 */
+          const done = walked >= max;          // 最后一点落到收盘那一格才算收盘
+          if (!done) {
+            midTxt = "美东 " + hhmmOf(570 + walked) + " \u00b7 \u5df2\u5f00\u76d8 " + fmtDur(walked);
+          }
+        }
+      }
       return { max: max, labels: labels,
                marks: [0, mi, max],
-               /* 中间那格不报时间，直接写「美东时间」—— 提醒看的人这不是北京时间 */
-               marksText: [labels[0], "\u7f8e\u4e1c\u65f6\u95f4", labels[max]],
+               marksText: [labels[0], midTxt, labels[max]],
                tShift: 570 - o,          // 读数行的时间也跟着转（冬令 -780 / 夏令 -720）
                at: (m) => { const d = (m - o + 1440) % 1440; return d <= max ? d : null; } };
     }
@@ -1989,6 +2009,36 @@
       segs.length > 1 ? (labels[endSeg0] + "/" + labels[starts[1]]) : labels[endSeg0],
       labels[lastIdx]
     ];
+    /* 日股按东京时间看（数据是北京时间，+60 分钟显示）：
+       中间那格改成「东京 10:51 · 已开盘 1 小时 51 分」，不然只看 09:00-15:30
+       很容易当成北京时间（2026-12-03 用户要求）。A股/港股和本地同时区，不动。 */
+    if (key === "jp") {
+      const lt = pts.length ? minOf(pts[pts.length - 1].t) : null;
+      let walked = null, acc = 0;
+      if (lt != null) {
+        for (let k2 = 0; k2 < segs.length; k2++) {
+          const s0 = segs[k2][0], s1 = segs[k2][1];
+          if (lt >= s0 && lt <= s1) { walked = acc + (lt - s0); break; }
+          acc += s1 - s0 + 1;
+        }
+      }
+      if (walked != null) {
+        /* 东京时间要用「这一格的北京时间 + 60」算，
+           不能拿开盘时刻 + 格数 —— 中间隔着午休，格数≠真实流逝分钟。
+           walked 本身作为「已开盘多久」是准的（它就是累计交易分钟）。
+           收盘后不动：右上角已显示「已收盘」，中间格保留原来的「11:30/12:30」
+           （那对时间是午休分割，跟开没开盘无关）。 */
+        const done = walked >= total - 1;    // 最后一点落到收盘那一格才算收盘
+        if (!done) {
+          const curBj = minOf(labels[Math.min(walked, labels.length - 1)]);
+          const curTk = curBj == null ? null : curBj + shift;
+          if (curTk != null) {
+            marksText[1] = "\u4e1c\u4eac " + hhmmOf(curTk) +
+              " \u00b7 \u5df2\u5f00\u76d8 " + fmtDur(walked);
+          }
+        }
+      }
+    }
     return { max: total - 1, labels: labels, marks: marks, marksText: marksText,
              tShift: shift,          // 日股 +60：读数行也跟着显示东京时间
              at: (m) => {
