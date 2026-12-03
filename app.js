@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.266";
-  const APP_BUILD = "2.10.266";
+  const APP_VER = "v2.10.267";
+  const APP_BUILD = "2.10.267";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -4919,6 +4919,7 @@
       : S.page === "settings" ? "设置"
       : S.page === "week" ? "周收益"
       : S.page === "chat" ? "问一句"
+      : S.page === "pol" ? "政客持仓"
       : S.page === "targets" ? "止盈线"
       : S.page === "addcfg" ? "加仓线"
       : S.page === "tabs" ? "底部导航"
@@ -4963,6 +4964,7 @@
     else if (S.page === "settings") renderSettings();
     else if (S.page === "week") renderWeekPage();
     else if (S.page === "chat") renderChatPage();
+    else if (S.page === "pol") renderPoliticsPage();
     else if (S.page === "targets") renderTargetsPage();
     else if (S.page === "addcfg") renderAddCfgPage();
     else if (S.page === "tabs") renderTabOrder();
@@ -10724,6 +10726,118 @@
     };
   }
 
+  /* ---------- 政客持仓 ----------
+     数据来自众议院书记官的 PTR 申报（STOCK Act 要求交易日 45 天内公开），
+     由 _dev_tools/politician_trades.py 抓取后写成 data/politicians.json，前端只读不算。
+     总统不在这套制度里（STOCK Act 只约束国会议员），他那部分是 OGE 278-T 月度摘要，
+     只报金额区间、不披露持仓市值和盈亏 —— 脚本里人工维护，别指望实时。 */
+  let POL_DATA = null, POL_ERR = "";
+  const polUsd = (v) => {
+    if (!v) return "\u2014";
+    if (v >= 1e8) return (v / 1e8).toFixed(2).replace(/\.?0+$/, "") + "\u4ebf";
+    if (v >= 1e4) return Math.round(v / 1e4) + "\u4e07";
+    return String(v);
+  };
+  const polRange = (lo, hi) => {
+    if (!lo && !hi) return "\u672a\u62ab\u9732";
+    return "\uff04" + polUsd(lo) + "\u2013\uff04" + polUsd(hi);
+  };
+  const polLoad = () => {
+    if (POL_DATA) return Promise.resolve(POL_DATA);
+    /* 带构建号：sw.js 对带 v= 的资源走缓存优先，版本一变 URL 就变，
+       不用手写缓存失效逻辑 */
+    return fetch("data/politicians.json?v=" + APP_BUILD, { cache: "no-store" })
+      .then((r) => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
+      .then((d) => { POL_DATA = d; return d; })
+      .catch((e) => { POL_ERR = String((e && e.message) || e); throw e; });
+  };
+
+  function renderPoliticsPage() {
+    if (POL_ERR) {
+      $("view").innerHTML = '<div class="card"><div class="empty">\u8bfb\u4e0d\u5230\u636e\u70b9\u6570\u636e'
+        + '<div class="mini-note" style="margin-top:6px">' + esc(POL_ERR) + "</div></div></div>";
+      return;
+    }
+    if (!POL_DATA) {
+      $("view").innerHTML = '<div class="card"><div class="empty">\u6b63\u5728\u8bfb\u53d6\u2026</div></div>';
+      polLoad().then(() => render()).catch(() => render());
+      return;
+    }
+    const list = POL_DATA.people || [];
+    if (!list.length) {
+      $("view").innerHTML = '<div class="card"><div class="empty">\u6682\u65e0\u6570\u636e</div></div>';
+      return;
+    }
+    const who = Math.min(Math.max(0, Number(S.polWho) || 0), list.length - 1);
+    const p = list[who];
+
+    const tabs = list.length < 2 ? "" :
+      '<div class="poltabs">' + list.map((x, i) =>
+        '<button class="poltab' + (i === who ? " on" : "") + '" data-pol="' + i + '">' +
+        esc(x.name) + "</button>").join("") + "</div>";
+
+    const head = '<div class="card" style="padding:14px 16px">' +
+      '<div style="display:flex;align-items:baseline;gap:8px">' +
+        '<span class="polname">' + esc(p.name) + "</span>" +
+        '<span class="polen">' + esc(p.en || "") + "</span></div>" +
+      '<div class="poltitle">' + esc(p.title || "") +
+        (p.party ? ' <span class="polparty">' + (p.party === "D" ? "\u6c11\u4e3b\u515a" : p.party === "R" ? "\u5171\u548c\u515a" : esc(p.party)) + "</span>" : "") +
+      "</div>" +
+      (p.note ? '<div class="mini-note" style="margin-top:6px">' + esc(p.note) + "</div>" : "") +
+      "</div>";
+
+    let body;
+    if (p.digest) {
+      const g = p.digest;
+      body = '<div class="sec-title">\u6700\u65b0\u6708\u5ea6\u62ab\u9732</div>' +
+        '<div class="card" style="padding:14px 16px">' +
+        '<div class="polkv"><span>\u62ab\u9732\u671f\u95f4</span><b>' + esc(g.period) + "</b></div>" +
+        '<div class="polkv"><span>\u516c\u5e03\u65e5\u671f</span><b>' + esc(g.filed) + "</b></div>" +
+        '<div class="polkv"><span>\u4ea4\u6613\u7b14\u6570</span><b>' + g.count + " \u7b14</b></div>" +
+        '<div class="polkv"><span>\u4e70\u5356\u603b\u989d</span><b>\uff04' + polUsd(g.low) + "\u2013\uff04" + polUsd(g.high) + "</b></div>" +
+        (g.buys && g.buys.length ? '<div class="polkv" style="align-items:flex-start"><span>\u4e3b\u8981\u4e70\u5165</span><b>' + esc(g.buys.join("\u3001")) + "</b></div>" : "") +
+        (g.note ? '<div class="mini-note" style="margin-top:8px">' + esc(g.note) + "</div>" : "") +
+        "</div>" +
+        '<div class="mini-note" style="margin:10px 2px">' +
+          "\u603b\u7edf\u4e0d\u9002\u7528 STOCK Act\uff0c\u8d70 OGE Form 278-T\uff0c\u6bcf\u6708\u96c6\u4e2d\u7533\u62a5\u4e00\u6b21\uff0c" +
+          "\u53ea\u62a5\u91d1\u989d\u533a\u95f4\u3001\u4e0d\u62ab\u9732\u6301\u4ed3\u5e02\u503c\u4e0e\u76c8\u4e8f\u3002" +
+        "</div>" +
+        (p.sourceUrl ? '<div class="card" style="padding:12px 16px"><a href="' + esc(p.sourceUrl) +
+          '" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none;font-size:12.5px">' +
+          "\u770b\u5b98\u65b9\u539f\u6587\uff08" + esc(p.sourceName || "OGE") + "\uff09\u203a</a></div>" : "");
+    } else {
+      const rows = (p.trades || []).map((t) => {
+        const isBuy = t.type === "buy";
+        const cls = isBuy ? "buy" : (t.type === "sell" ? "sell" : "other");
+        const label = isBuy ? "\u4e70" : (t.type === "sell" ? "\u5356" : "\u6362");
+        return '<div class="polrow">' +
+          '<div class="poldate">' + esc(String(t.date || "").slice(5)) + "</div>" +
+          '<div class="poltag ' + cls + '">' + label + "</div>" +
+          '<div class="polmain">' +
+            '<div class="polco">' + (t.ticker ? '<b>' + esc(t.ticker) + "</b> " : "") +
+              esc(t.name || "\u672a\u547d\u540d\u8d44\u4ea7") + "</div>" +
+            '<div class="polsub">' + polRange(t.valueLow, t.valueHigh) +
+              (t.gap != null ? " \u00b7 \u7533\u62a5\u6ede\u540e " + t.gap + " \u5929" : "") + "</div>" +
+          "</div></div>";
+      }).join("");
+      body = '<div class="sec-title">\u4ea4\u6613\u8bb0\u5f55' +
+        (p.stats ? ' <span style="font-weight:400;color:var(--text3);font-size:11.5px">' +
+          p.stats.trades + " \u7b14 \u00b7 " + esc(p.stats.first) + " \u81f3 " + esc(p.stats.last) + "</span>" : "") +
+        "</div>" +
+        '<div class="card" style="padding:4px 16px">' + (rows || '<div class="empty">\u6682\u65e0\u8bb0\u5f55</div>') + "</div>";
+    }
+
+    $("view").innerHTML = tabs + head + body +
+      '<div class="mini-note" style="margin:14px 2px 4px">\u6570\u636e\u66f4\u65b0\u4e8e ' +
+        esc(POL_DATA.updated || "\u2014") + "\u3002" + esc(POL_DATA.source || "") +
+        "\u62ab\u9732\u6700\u957f\u53ef\u8fdf 45 \u5929\uff0c\u770b\u5230\u65f6\u4ea4\u6613\u5df2\u8fc7\u53bb\u5f88\u4e45\uff1b" +
+        "\u91d1\u989d\u4e3a\u7533\u62a5\u6863\u4f4d\u533a\u95f4\uff0c\u4e0d\u662f\u5b9e\u9645\u6210\u4ea4\u989d\u3002</div>";
+
+    document.querySelectorAll(".poltab").forEach((b) => {
+      b.onclick = () => { S.polWho = Number(b.dataset.pol) || 0; render(); };
+    });
+  }
+
   function renderInbox() {
     const sig = inboxSignals();
     const sg = sig.sg;
@@ -10904,6 +11018,15 @@
           x.stop.gap.toFixed(2) + " pt", "stop", ' data-stage="' + x.stop.stage + '"')).join("") + "</div>"
       : "";
 
+    /* 政客持仓入口：放在最底下，不占消息的位置。
+       数据是另一套东西（公开申报），和基金提醒没关系，所以单独一块 */
+    const polEntryBlock = '<div class="sec-title" style="margin-top:14px">关注</div>' +
+      '<div class="card" style="padding:2px 16px">' +
+      '<div class="polentry" id="polEntry">' +
+      '<div class="polmain"><div class="polco">政客持仓</div>' +
+      '<div class="polsub">佩洛西 · 特朗普 · 国会交易披露</div></div>' +
+      '<span class="polchev">›</span></div></div>';
+
     $("view").innerHTML =
       '<div class="sec-title" style="display:flex;align-items:center;justify-content:space-between">' +
       "<span>信息</span>" +
@@ -10921,9 +11044,15 @@
           '<div class="mini-note" style="margin:8px 0 0">打开 App 会自动抓一次净值并检测分红；净值没变化就不会有新消息。</div></div>'
         : "") +
       noticeBlock + rebBlock + divBlock + hitBlock + nearBlock + stopBlock +
+      polEntryBlock +
       "";
 
     bindRows();
+    if ($("polEntry")) $("polEntry").onclick = () => {
+      S.page = "pol";
+      S.detailCode = null;
+      render();
+    };
     if ($("rebRow")) $("rebRow").onclick = () => {
       S.msgKind = "reb";
       S.msgKey = rebPeriod() || "";
