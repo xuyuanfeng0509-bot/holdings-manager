@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.289";
-  const APP_BUILD = "2.10.289";
+  const APP_VER = "v2.10.294";
+  const APP_BUILD = "2.10.294";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -2451,6 +2451,33 @@
                     lineStyle: { type: [4, 4], color: "#C2CBD9", width: 1 },
                     label: { show: false },
                     data: BASE_LINES } };
+    /* 按「当前可见的那几根」重算 Y 轴（2026-12-04 恢复）。
+       Y 轴一直钉在全量 180 根的范围上，放大到 20 根时那点波动只占四分之一高度，
+       整张图瘪在中间看起来像一条平线 —— 这就是用户说的「很瘪」。
+       折线模式只画收盘价，所以取收盘价范围；蜡烛要算影线，取 h/l。
+       上下各留 4%，最高最低不贴边被裁。 */
+    const applyYAxisForView = (s0, e0) => {
+      const nK = t.rows.length;
+      if (!nK) return;
+      const a2 = Math.max(0, Math.floor(s0 / 100 * (nK - 1)));
+      const b2 = Math.min(nK - 1, Math.ceil(e0 / 100 * (nK - 1)));
+      let lo2 = Infinity, hi2 = -Infinity;
+      for (let j = a2; j <= b2; j++) {
+        const r = t.rows[j];
+        if (!r) continue;
+        const vLow = kLineMode ? r.c : r.l;
+        const vHigh = kLineMode ? r.c : r.h;
+        if (vLow < lo2) lo2 = vLow;
+        if (vHigh > hi2) hi2 = vHigh;
+      }
+      if (!isFinite(lo2) || !isFinite(hi2) || hi2 <= lo2) return;
+      const pad2 = (hi2 - lo2) * 0.04;
+      try {
+        ch.setOption({ yAxis: [{ min: +(lo2 - pad2).toFixed(4),
+                                 max: +(hi2 + pad2).toFixed(4) }] }, false);
+      } catch (e9) {}
+    };
+
     /* 切模式：只改 data，系列实例和 id 都不动。
        万一还是抛错，就设 kModeFail 从此不再尝试 —— 宁可一直是蜡烛，
        也不能每次捏合都往控制台扔一个错、把整页顶成报错条。 */
@@ -2567,10 +2594,13 @@
       dataZoom: isK ? [{
         type: "inside", xAxisIndex: [0, 1], filterMode: "filter",
         zoomOnMouseWheel: true, moveOnMouseMove: false, moveOnMouseWheel: false,
-        /* 双指缩放自己接管（见 document 那段）：ECharts 的 pinch 没有死区，
-           手指差 1px 就触发一次，配上离散的 K 线根数会出现「一直在抖」 */
-        zoomOnPinch: false,
-        minValueSpan: 8, start: zStart, end: zEnd
+        /* 双指捏合缩放交给 ECharts 原生实现（2026-12-04 回退）：
+           自己写的那套无论怎么加限制（方向锁、节流、索引锚点）都还是抖，
+           干脆退回原生。单指平移仍然是我们自己在 document 里处理的。 */
+        zoomOnPinch: true,
+        /* 最少留 30 根（2026-12-04 用户定）：20 根时每根 17px 还是偏稀，
+           30 根时每根约 12px、实体 8px 左右，和东方财富的密度接近 */
+        minValueSpan: 30, start: zStart, end: zEnd
       }] : [],
       xAxis: [
         { type: "category", gridIndex: 0, data: xs, boundaryGap: isK,
@@ -2685,6 +2715,7 @@
       G.ch = ch;
       G.dom = ch.getDom();
       G.ok = !!isK;
+      G.n = xs.length;              // 右端锚点修正要用
     })();
     /* 一进来就已经太密（窄屏 / 数据特别多）：直接以折线呈现，不必等用户缩 */
     if (isK) setKMode(kWantLine(zStart, zEnd));
@@ -2703,7 +2734,12 @@
           if (ch.__kModeT) clearTimeout(ch.__kModeT);
           ch.__kModeT = setTimeout(() => {
             ch.__kModeT = 0;
-            try { setKMode(kWantLine(s0, e0)); } catch (e6) {}
+            try {
+              setKMode(kWantLine(s0, e0));
+              /* 形态没变时 setKMode 会直接返回，所以 Y 轴要单独调一次。
+                 两件事都在停手 260ms 后做，缩放过程中一动都不动 —— 不会闪。 */
+              if (typeof applyYAxisForView === "function") applyYAxisForView(s0, e0);
+            } catch (e6) {}
           }, 260);
           /* 游标如果被缩放到窗口外面，必须清掉。
              markPoint 挂在 category 上，那一根被 dataZoom 过滤掉以后，
@@ -2881,11 +2917,42 @@
       zr.on("mouseout", () => { if (ch.__qClear) ch.__qClear(); });
       ch.on("globalout", () => { if (ch.__qClear) ch.__qClear(); });
       /* 缩放：记住区间（每 30 秒重画时靠它保住），并让 Y 轴跟着可见范围走 */
+      /* 数据缩放：除了记住区间，还要处理「右端锚点」。
+         原生 pinch 是以两指中心为锚的，缩放时右边界会跟着漂。
+         用户要的是「右端不动，只有左边伸缩」——所以每次缩放后把右端拉回手势开始时那一根。
+         ⚠️ 拉回本身又会触发一次 datazoom，用 kFixing 挡住，否则死循环。
+         另外只在「可见根数变化 ≥2 根」时才拉，避免每帧都多一次重绘（那就是抖的来源）。 */
+      let kFixing = false;
       ch.on("datazoom", (e) => {
+        if (kFixing) return;
         const b = (e.batch && e.batch[0]) || e;
         if (b.start == null) return;
         const ctx = ch.__kCtx || {};
         ch.__kZoom = { q: ctx.q, mode: ctx.mode, start: b.start, end: b.end };
+
+        const R = ch.__kFixR, N = (window.__qp && window.__qp.n) || 0;
+        if (R != null && N > 1) {
+          const spanIdx = Math.max(8, Math.round((b.end - b.start) / 100 * (N - 1)) + 1);
+          if (ch.__kFixN == null || Math.abs(spanIdx - ch.__kFixN) >= 2) {
+            ch.__kFixN = spanIdx;
+            const ev = Math.min(N - 1, R);
+            const sv = Math.max(0, ev - spanIdx + 1);
+            kFixing = true;
+            try {
+              ch.dispatchAction({ type: "dataZoom", dataZoomIndex: 0,
+                                  startValue: sv, endValue: ev });
+            } catch (e8) {}
+            kFixing = false;
+            /* ⚠️ 这里不能直接 return —— 一 return，下面的 __kSync 就不执行了，
+               形态（蜡烛/折线）永远不更新，表现成「缩到底了还不变折线」。
+               修正后要按**修正后的区间**重新算一次，把百分比换算回 0~100 传进去。 */
+            const p0 = sv / Math.max(1, N - 1) * 100;
+            const p1 = ev / Math.max(1, N - 1) * 100;
+            ch.__kZoom = { q: ctx.q, mode: ctx.mode, start: p0, end: p1 };
+            if (ch.__kSync) ch.__kSync(p0, p1);
+            return;
+          }
+        }
         if (ch.__kSync) ch.__kSync(b.start, b.end);
       });
       /* ---------- 量柱区平移：document 捕获阶段接手势 ----------
@@ -2915,25 +2982,17 @@
           if (!r.height) return;
           const z = (g.ch.__kZoom && g.ch.__kZoom.start != null) ? g.ch.__kZoom : (g.ch.__kCtx || {});
 
-          /* ---- 双指：缩放 ---- */
+          /* ---- 双指：缩放仍交给 ECharts 原生 pinch，但把右端记下来，
+                  缩放过程中再把它拉回去（见 datazoom 监听里的 kFixR）---- */
           if (ts.length >= 2) {
-            const a = ts[0], b = ts[1];
-            const d = Math.sqrt((a.clientX - b.clientX) * (a.clientX - b.clientX) +
-                                (a.clientY - b.clientY) * (a.clientY - b.clientY));
-            setPan({
-              mode: "zoom",
-              d0: Math.max(30, d),                 // 两指贴太近时比值会爆，抬个底
-              start: z.start != null ? z.start : 0,
-              end: z.end != null ? z.end : 100,
-              w: r.width || 350,
-              tm: 0,
-              next: null,
-              last: null,
-              active: false,
-              dir: 0,
-              cur: null,
-              lastN: null
-            });
+            const gz = window.__qp;
+            if (gz && gz.ch && gz.ok && gz.n > 1) {
+              const zz = (gz.ch.__kZoom && gz.ch.__kZoom.end != null)
+                ? gz.ch.__kZoom : (gz.ch.__kCtx || {});
+              const eIdx = Math.round((zz.end != null ? zz.end : 100) / 100 * (gz.n - 1));
+              gz.ch.__kFixR = Math.max(0, Math.min(gz.n - 1, eIdx));
+              gz.ch.__kFixN = null;
+            }
             return;
           }
 
@@ -2963,77 +3022,7 @@
 
           let ns, ne;
 
-          if (pan.mode === "zoom") {
-            if (ts.length < 2) return;                 // 松了一根指，这次缩放到此为止
-            const a = ts[0], b = ts[1];
-            const d = Math.sqrt((a.clientX - b.clientX) * (a.clientX - b.clientX) +
-                                (a.clientY - b.clientY) * (a.clientY - b.clientY));
-            /* 死区：两指间距变化不到 8px 就当作手抖，一个字都不改。
-               ECharts 自带 pinch 就是因为没有这一层，才会「差 1px 就跳一次」 */
-            if (!pan.active && Math.abs(d - pan.d0) < 14) return;
-            pan.active = true;
-            /* 灵敏度 1:1（2026-12-04 用户要求改回）：
-               手指间距变几倍，跨度就变几倍。之前开过平方根想做得钝一些，
-               实测反而不好控制，恢复成直觉映射。 */
-            const ratio = Math.max(0.2, Math.min(5, d / pan.d0));
-            let span = span0 / ratio;
-            const minSpan = Math.min(100, 8 / Math.max(1, xs.length) * 100);
-            if (span < minSpan) span = minSpan;
-            if (span > 100) span = 100;
-            /* 方向锁定（2026-12-04 用户要求）：
-               一次手势里只朝一个方向走。判定成「放大」之后，手指再怎么往回缩
-               也不会把跨度放大回去；判定成「缩小」同理。
-               手指捏合时本来就有细微往复，不锁方向的话画面会一涨一缩地闪 ——
-               这就是「闪」最直接的来源。要反方向就松手再捏一次，重新定方向。 */
-            if (!pan.dir) {
-              if (span < span0 - 0.01) pan.dir = 1;         // 1 = 放大（跨度变小）
-              else if (span > span0 + 0.01) pan.dir = -1;   // -1 = 缩小（跨度变大）
-            }
-            /* 方向一旦判定，本次手势内**彻底单向**：
-               放大时只接受比「已经到过的最小跨度」更小的值，反向一律丢弃；
-               缩小时只接受更大的。想反方向必须松手、重新捏。 */
-            if (pan.dir === 1) {
-              const lim = (pan.cur != null) ? pan.cur : span0;
-              if (span >= lim) return;                      // 反向，整帧丢弃，连重绘都不触发
-              pan.cur = span;
-            } else if (pan.dir === -1) {
-              const lim = (pan.cur != null) ? pan.cur : span0;
-              if (span <= lim) return;
-              pan.cur = span;
-            }
-            /* 右端钉住、只让左端伸缩，而且**用索引定窗口**：
-               dispatch 传 start/end 百分比时，ECharts 内部要换算成「第几根」，
-               每次四舍五入差一根，右端看起来就在飘 —— 用户说的「锚点失效」就是这个。
-               改成 startValue/endValue 直接指定第几根，右端精确钉死在同一根上。 */
-            const nK = Math.max(2, xs.length);
-            let ev = Math.max(1, Math.round(pan.end / 100 * (nK - 1)));
-            const want = Math.max(3, Math.round(span / 100 * (nK - 1)) + 1);
-            let sv = ev - want + 1;
-            if (sv < 0) { sv = 0; ev = Math.min(nK - 1, want - 1); }
-            /* 可见根数变化不足 2 根就整帧跳过：
-               屏幕上一根 K 线要么画要么不画，差 0.3 根肉眼看不出来，
-               却要付一次整图重绘的代价（180 蜡烛 + 180 量柱，低端机必掉帧）。 */
-            const visN = ev - sv + 1;
-            if (pan.lastN != null && Math.abs(visN - pan.lastN) < 2) return;
-            pan.lastN = visN;
-            pan.next = { startValue: sv, endValue: ev };
-            if (!pan.tm) {
-              pan.tm = setTimeout(() => {
-                const cur = panOf();
-                if (!cur) return;
-                cur.tm = 0;
-                const gg = cur.next;
-                cur.next = null;
-                if (!gg) return;
-                cur.last = gg;
-                try {
-                  gOf().ch.dispatchAction({ type: "dataZoom", dataZoomIndex: 0,
-                                            startValue: gg.startValue, endValue: gg.endValue });
-                } catch (e5) {}
-              }, 40);
-            }
-            return;
-          } else {
+          {
             if (ts.length > 1) return;
             /* 手指向右 → 想看更早的 → 视口左移 → start 减小 */
             const dx = (ts[0].clientX - pan.x0) * span0 / pan.w;
@@ -3074,6 +3063,8 @@
         };
 
         const docEnd = () => {
+          const gz0 = window.__qp;
+          if (gz0 && gz0.ch) gz0.ch.__kFixR = null;   // 松手，右端不再锁定
           const pan = panOf();
           if (pan) {
             if (pan.tm) { clearTimeout(pan.tm); pan.tm = 0; }
