@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.251";
-  const APP_BUILD = "2.10.251";
+  const APP_VER = "v2.10.252";
+  const APP_BUILD = "2.10.252";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -6119,7 +6119,11 @@
       ? (usGroup ? pickFunds(usGroup).concat(flatFunds) : flatFunds)
       : (curGroup ? pickFunds(curGroup) : []);
 
-    const allVal = funds.reduce((a, h) => a + val(h), 0);
+    /* 分母 = **全部持仓**（含灵活储蓄），和配置页同一个口径。
+       2026-12-03 用户选 2：两页的「占比」必须同一个分母，否则同一笔钱在两页
+       显示成两个数（现金 2000 会把配置页的比例摊薄到 79.5%）。
+       代价：这张表加总只有 ~80%，因为现金不在列表里 —— 表头写「占总额」把话说明白。 */
+    const allVal = held().reduce((a, h) => a + val(h), 0);
     const showVal = showFunds.reduce((a, x) => a + x.val, 0);
     const showPnl = showFunds.reduce((a, x) => a + x.pnl, 0);
     /* 持仓投入 = 当前持仓的成本合计（确认金额 + 手续费，卖出后按份额比例扣减）。
@@ -6361,7 +6365,7 @@
       '<svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" ' +
       'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4l3 3 3-3"/></svg>' +
       "</button></div>" +
-      '<div class="c">持仓<br>配置</div>' +
+      '<div class="c">占<br>总额</div>' +
       '<div class="r">15日</div>' +
       '<div class="r">持有市值<br>单日收益</div>' +
       '<div class="r">持有收益<br>收益率</div></div>';
@@ -6513,7 +6517,8 @@
         ["实投", "成本 − 福利抵扣，真正掏出去的钱"],
         ["分红", "默认红利再投：份额增加，成本不变"],
         ["持有收益", "市值 − 成本"],
-        ["累计收益", "每日盈亏逐天累加，含手续费和已清仓的已实现"]
+        ["累计收益", "每日盈亏逐天累加，含手续费和已清仓的已实现"],
+        ["占比", "占<b>全部持仓（含灵活储蓄）</b>的百分比，和配置页同一个分母"]
       ])) +
 
       sec("3", "收益与资产",
