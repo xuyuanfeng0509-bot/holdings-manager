@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.250";
-  const APP_BUILD = "2.10.250";
+  const APP_VER = "v2.10.251";
+  const APP_BUILD = "2.10.251";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -10226,14 +10226,14 @@
     const seg = (t) => esc(String(t == null ? "" : t).replace(/\s*·\s*/g, "、"));
     const steps = list.map((n, i) => {
       const prev = list[i + 1] || null;
-      /* 公告原文只挂一条就够：当前这条在顶部大卡片里已经全文写了，
-         时间线上再贴一遍会显得啰嗦，所以这里只补「较老那几条」的原文。
-         复盘更彻底：历史只留标题和「上一日」，明细（各市场/持仓/资金/原因）全部收掉，
-         否则一路往下滚全是四段表格，翻起来累 */
-      const q = (!isRecap && i > 0 && n.note) ? quoteHtml(n.note) : "";
-      /* 复盘的历史：明细默认收起，点一下展开 —— 既不一屏全是表格，也不用想看时点不进去 */
-      const more = (isRecap && i > 0 && n.note)
-        ? '<div class="ntmore">' + recapSections(n.note) + "</div>" : "";
+      /* 当前这条的原文在顶部大卡片里已经全文写了，时间线上只补「较老那几条」。
+         历史里的原文 / 复盘明细**一律默认收起**，点一下展开 —— 一条公告动辄一百多字，
+         四五个节点全铺开就撑出三屏（2026-12-03 用户要求，和历次复盘统一） */
+      const more = (i > 0 && n.note)
+        ? '<div class="ntmore">' + (isRecap
+            ? recapSections(n.note)
+            : '<div class="ntquote"><b>公告原文</b>' + esc(n.note) + "</div>") + "</div>"
+        : "";
       /* 一条写完：旧状态 → 新状态。不再拆成「标题 + 原为…」两行让人自己拼 */
       const body = isRecap
         ? '<div class="ntwhat" style="color:' + toneOf(n.text || "") + '">' + esc(n.text || "—") + "</div>"
@@ -10255,7 +10255,7 @@
       return '<div class="ntitem' + (i === 0 ? " on" : "") + (more ? " foldable" : "") + '"' +
         (more ? ' data-fold="1"' : "") + ">" +
         '<div class="ntwhen">' + esc(String(n.at || "").slice(0, 10)) + (i === 0 ? " · 当前" : "") + ar + "</div>" +
-        body + q +
+        body +
         (diff ? '<div class="ntdiff">' + diff + "</div>" : "") + more +
         "</div>";
     }).join("");
