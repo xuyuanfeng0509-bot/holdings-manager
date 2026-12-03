@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.265";
-  const APP_BUILD = "2.10.265";
+  const APP_VER = "v2.10.266";
+  const APP_BUILD = "2.10.266";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -2492,17 +2492,46 @@
     const zStart = zKeep ? zPrev.start : dStart;
     const zEnd = zKeep ? zPrev.end : 100;
 
+    /* 主图高度：214 − top 8 − 量柱 46(含时间刻度) − 4 底边 ≈ 156。
+       grid 和「最高/最低百分比」标签共用同一个值，避免各处各算一套 */
+    const mainNoVol = !isK && !vols.some((v) => Number(v) > 0);
+    const mainH = mainNoVol ? 186 : 156;
+
+    /* 单日分时：在最高 / 最低那条边界线的右端标出相对昨收的百分比。
+       位置用画布像素算（grid top 固定 8、高度 mainH），不依赖 convertToPixel ——
+       首帧图表还没量好尺寸时它会返回 null。
+       边线本身就是昨收时（topIsPre / bottomIsPre）不标：那百分比恒为 0，标了没意义。 */
+    const edgeLabels = (function () {
+      if (isK || isFive || !pre) return [];
+      const out = [];
+      const pctOf = (v) => {
+        const r = (v / pre - 1) * 100;
+        return (r > 0 ? "+" : "") + r.toFixed(2) + "%";
+      };
+      const mk = (v, topPx) => ({
+        type: "text", right: 7, top: topPx, silent: true, z: 10,
+        style: { text: pctOf(v), fill: v >= pre ? C_UP : C_DOWN,
+                 fontSize: 9.5, fontWeight: 600,
+                 /* 白色描边：这个位置可能压在粉色填充或曲线上，纯色字看不清 */
+                 stroke: "#FFFFFF", lineWidth: 2.5 }
+      });
+      if (!topIsPre) out.push(mk(hi, 9));                  // 顶线下方
+      if (!bottomIsPre) out.push(mk(lo, 8 + mainH - 13));   // 底线上方
+      return out;
+    })();
+
     ch.setOption({
       animation: false,
+      graphic: edgeLabels,
       /* 有的指数（日经 225、部分东财全球指数）分时不返回成交量，量全为 0。
          那种情况把量柱那格压到 1px、主图撑高，否则底下会挂一条 44px 的空白 */
       grid: (function () {
         /* K 线不受这条规则影响：场外基金 / 部分指数的 K 线成交量可能是空的，
            那也只是量柱矮，不该让整张图换布局（之前误把 K 线也算进来，量柱直接消失） */
-        const noVol = !isK && !vols.some((v) => Number(v) > 0);
+        const noVol = mainNoVol;
         return [
           /* 主图吃满画布：214 − top 8 − 量柱 46(含时间刻度) − 4 底边 ≈ 156 */
-          { left: 2, right: 8, top: 8, height: noVol ? 186 : 156, containLabel: true },
+          { left: 2, right: 8, top: 8, height: mainH, containLabel: true },
           /* 无量：把量柱格压到 1px、整体下移到 190，主图吃满剩下的高度，
              否则底下会留一条 44px 的空白。关掉 containLabel —— 负高度会报警，
              轴线和时间刻度照常画在 190 那条线上 */
