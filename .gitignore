@@ -17,8 +17,10 @@ node_modules/
 *.tmp
 *.bak
 
-# 数据导出（持仓、交易、收益导出文件一律不入库）
-data/
+# 数据目录：个人持仓 / 交易 / 收益的导出一律不入库，
+# 只放行公开数据（政客持仓，内容全部来自官方公开申报，不含本人任何持仓）
+data/*
+!data/politicians.json
 export/
 *.csv
 *.xlsx
