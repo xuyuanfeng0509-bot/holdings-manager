@@ -347,14 +347,21 @@ body{overscroll-behavior-y:contain}
 .barhead>.r{text-align:right}
 /* 「持仓/配置」跟着下面数字一起右移，不然表头会顶到列边 */
 .barhead>.c{text-align:right;padding-right:8px}
-/* 基金下面那行小字：分红橙、申购蓝、止盈红、加仓蓝 */
-/* 小字整行居中，上下留一点缝，别贴着上一行 */
-.bar-tip{grid-column:1/-1;font-size:10px;line-height:1.35;letter-spacing:-.1px;color:var(--text3);
-  text-align:center;padding:2px 0 1px}
-.bar-tip.div{color:#B7791F;font-weight:600}
-.bar-tip.state{color:#2F5FA8}
-.bar-tip.stop{color:#B91C1C;font-weight:600}
-.bar-tip.add{color:#2F5FA8;font-weight:600}
+/* 有提示的基金行：**整行染色** + 文字压在顶部右侧（2026-12-04 用户定稿）。
+   原来只有文字带底色，用户要的是「整行基金变底色」，文字放到行的上方。
+   做法：行加 .has-tip 拿到额外上内边距腾出位置，.bar-tip 绝对定位贴右上。 */
+.bar-row.has-tip{position:relative;border-radius:9px;margin:2px -8px;padding:21px 8px 9px}
+.bar-row.tip-div{background:#FDF2E6}
+.bar-row.tip-state{background:#EDF2FB}
+.bar-row.tip-stop{background:#FCEFEF}
+.bar-row.tip-add{background:#EDF2FB}
+.bar-tip{position:absolute;top:5px;right:8px;max-width:78%;
+  font-size:10px;line-height:1.3;letter-spacing:-.1px;color:var(--text3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar-row.tip-div .bar-tip{color:#A26417;font-weight:600}
+.bar-row.tip-state .bar-tip{color:#2F5FA8}
+.bar-row.tip-stop .bar-tip{color:#B91C1C;font-weight:600}
+.bar-row.tip-add .bar-tip{color:#2F5FA8;font-weight:600}
 /* 三层：大类 / 子类 / 基金 */
 .bar-row.g1,.bar-row.g2{cursor:default}
 .bar-row.g1 .bar-nm{font-size:12.5px;font-weight:600;color:var(--text)}

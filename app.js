@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.294";
-  const APP_BUILD = "2.10.294";
+  const APP_VER = "v2.10.296";
+  const APP_BUILD = "2.10.296";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -6767,10 +6767,16 @@
         return null;
       };
     })();
-    const tipRow = (h) => {
+    /* 提示改成「整行染色 + 文字压在左上角/右上角」：
+       2026-12-04 用户要求——底色要铺满整行基金，不是只包住文字；
+       文字放到行的上方。所以这里返回一个对象：行要加的 class + 标签 HTML。 */
+    const tipOf = (h) => {
       const tip = fundTips(h);
-      if (!tip) return "";
-      return '<div class="bar-tip ' + tip.tone + '">' + esc(tip.text) + "</div>";
+      if (!tip) return null;
+      return {
+        cls: " has-tip tip-" + tip.tone,
+        html: '<div class="bar-tip">' + esc(tip.text) + "</div>"
+      };
     };
 
     // 大类和子类行：名称、配置、金额 / 收益，不能点进详情
@@ -6782,22 +6788,26 @@
       retCell(o) + "</div>";
 
     // 基金行：全称 + 配置 + 持有市值/单日收益 + 持有收益/率，可点进详情
-    const fundRow = (x) =>
-      '<div class="bar-row g3" data-code="' + esc(x.h.code) + '">' +
-      '<div class="bar-nm"><span class="tree">└</span>' + esc(x.h.name || x.h.code) + "</div>" +
-      pctCell(x) +
-      amtCell(x) +
-      retCell(x) +
-      tipRow(x.h) + "</div>";
+    const fundRow = (x) => {
+      const tp = tipOf(x.h);
+      return '<div class="bar-row g3' + (tp ? tp.cls : "") + '" data-code="' + esc(x.h.code) + '">' +
+        '<div class="bar-nm"><span class="tree">└</span>' + esc(x.h.name || x.h.code) + "</div>" +
+        pctCell(x) +
+        amtCell(x) +
+        retCell(x) +
+        (tp ? tp.html : "") + "</div>";
+    };
 
     // 单只行：不缩进，用于除美股外的所有基金；名称用全称（短名看不出是哪只）
-    const plainRow = (x) =>
-      '<div class="bar-row" data-code="' + esc(x.h.code) + '">' +
-      '<div class="bar-nm">' + esc(x.h.name || x.h.code) + "</div>" +
-      pctCell(x) +
-      amtCell(x) +
-      retCell(x) +
-      tipRow(x.h) + "</div>";
+    const plainRow = (x) => {
+      const tp = tipOf(x.h);
+      return '<div class="bar-row' + (tp ? tp.cls : "") + '" data-code="' + esc(x.h.code) + '">' +
+        '<div class="bar-nm">' + esc(x.h.name || x.h.code) + "</div>" +
+        pctCell(x) +
+        amtCell(x) +
+        retCell(x) +
+        (tp ? tp.html : "") + "</div>";
+    };
     const pushUsBlock = (rows) => {
       if (!usGroup) return;
       rows.push(groupRow({ label: usGroup.key, val: usGroup.val, pnl: usGroup.pnl, cost: usGroup.cost,
