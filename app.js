@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.297";
-  const APP_BUILD = "2.10.297";
+  const APP_VER = "v2.10.299";
+  const APP_BUILD = "2.10.299";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -16934,10 +16934,24 @@
         Cloud.select("div_events"),
         Cloud.select("snapshots")
       ]);
+      /* 本地才有的几项也一起打包（2026-12-06 加）：
+         头像、昵称、分红入账记录原本只存在手机本地，换设备就丢。
+         它们不进云端表（头像是个 dataURL，放 app_state 会让每次读配置都带一大坨），
+         但放进备份包里成本几乎为零，恢复时写回本地即可。 */
+      const 本地 = {};
+      try {
+        const av = localStorage.getItem(AVATAR_KEY);
+        const nk = localStorage.getItem(NICK_KEY);
+        const dl = localStorage.getItem("fund.divLog");
+        if (av) 本地.avatar = av;
+        if (nk) 本地.nick = nk;
+        if (dl) 本地.divLog = dl;
+      } catch (e) {}
       const pack = {
-        app: "持仓管家", ver: 2, at: new Date().toISOString(),
+        app: "持仓管家", ver: 3, at: new Date().toISOString(),
         holdings: h || [], transactions: t || [], app_state: st || [],
-        pnl_daily: p || [], pnl_calendar: pc || [], div_events: d || [], snapshots: s || []
+        pnl_daily: p || [], pnl_calendar: pc || [], div_events: d || [], snapshots: s || [],
+        local: 本地
       };
       const blob = new Blob([JSON.stringify(pack)], { type: "application/json" });
       const a = document.createElement("a");
@@ -16996,70 +17010,141 @@
       try {
         flash("正在恢复…", 90000);
         const r = await restoreBackup(pack);
-        flash("恢复完成：持仓 +" + r.h + "、流水 +" + r.t);
+        /* 把结果讲清楚（2026-12-06）：以前只说「持仓 +N、流水 +M」，
+           其余六张表恢复没恢复完全看不出来，出了问题也不知道缺哪段。 */
+        const 得了 = [];
+        if (r.h) 得了.push("持仓 +" + r.h);
+        if (r.t) 得了.push("流水 +" + r.t);
+        if (r.st) 得了.push("配置 +" + r.st);
+        if (r.div) 得了.push("分红 +" + r.div);
+        if (r.pnl) 得了.push("逐日盈亏 +" + r.pnl);
+        if (r.cal) 得了.push("逐日明细 +" + r.cal);
+        if (r.snap) 得了.push("快照 +" + r.snap);
+        const 头 = 得了.length ? "恢复完成：" + 得了.join("、") : "备份里没有需要补的内容";
+        const 尾 = [];
+        if (r.skipped.length) 尾.push(r.skipped.join("；"));
+        if (r.fails.length) 尾.push("⚠ " + r.fails.join("；"));
+        const 全文 = 头 + (尾.length ? "\n" + 尾.join("\n") : "");
+        if (r.fails.length) alert("恢复不完全：\n\n" + 全文);
+        else flash(全文.replace(/\n/g, " · "), 8000);
       } catch (e) { alert("恢复失败：" + e.message); }
     };
     inp.click();
   }
 
   async function restoreBackup(pack) {
-    const r = { h: 0, t: 0 };
-    // 持仓：按 code 判重
-    const haveCode = {};
-    (S.holdings || []).forEach((x) => { haveCode[String(x.code)] = 1; });
-    const addH = (pack.holdings || []).filter((x) => x.code && !haveCode[String(x.code)]).map((x) => ({
-      kind: "fund", code: x.code, name: x.name, category: x.category || "",
-      shares: Number(x.shares) || 0, cost: Number(x.cost) || 0, nav: x.nav == null ? null : Number(x.nav),
-      nav_date: x.nav_date || null, status: x.status || "持有", high_rate: Number(x.high_rate) || 0,
-      stop_peak: Number(x.stop_peak) || 0, stop_stage: Number(x.stop_stage) || 0,
-      note: x.note || "", first_buy_date: x.first_buy_date || null,
-      sort_order: Number(x.sort_order) || (S.holdings.length + 1), realized: Number(x.realized) || 0,
-      prev_realized: Number(x.prev_realized) || 0
-    }));
-    if (addH.length) { await Cloud.insert("holdings", addH); r.h = addH.length; }
+    /* 恢复备份（2026-12-06 重写）
 
-    // 流水：按「日期+代码+类型+份额+金额」判重
-    const key = (x) => [String(x.trade_date).slice(0, 10), x.code, x.trade_type, Number(x.shares) || 0, Number(x.amount) || 0].join("|");
-    const haveTx = {};
-    (S.txs || []).forEach((x) => { haveTx[key(x)] = 1; });
-    const addT = (pack.transactions || []).filter((x) => x.code && !haveTx[key(x)]).map((x) => ({
-      kind: "fund", code: x.code, name: x.name, trade_date: String(x.trade_date).slice(0, 10),
-      trade_type: x.trade_type, shares: Number(x.shares) || 0, amount: Number(x.amount) || 0,
-      nav: x.nav == null ? null : Number(x.nav), fee: Number(x.fee) || 0,
-      platform: x.platform || null, note: x.note || ""
-    }));
-    if (addT.length) { await Cloud.insert("transactions", addT); r.t = addT.length; }
+       老版本四个毛病，全是本轮迁移时踩出来的：
+       ① holdings / transactions 的 kind 硬编码成 "fund" —— 灵活储蓄（cash）被恢复成基金，
+          界面上从「灵活储蓄」掉进「其他」；
+       ② 往 pnl_daily 写 detail，而那张表原本没有这列 —— PostgREST 直接报
+          "Could not find the 'detail' column"，整段恢复从此中断，
+          后面 pnl_calendar / snapshots / div_events / 重算全都没跑；
+       ③ app_state 只恢复 main 和 nav:*，fundstate（申赎状态）与 notices（通知）整段没迁；
+       ④ 任何一段抛错就整体停住，且界面上只说「恢复失败」，不说是哪一段、缺了什么。
 
-    /* 设置：按 key 取，不再拿 app_state[0] 当设置 ——
-       导出顺序里 main 不一定排第一，以前会把 navhist 整块写进设置。 */
-    const stRows = pack.app_state || [];
-    const stMain = stRows.find((x) => x && x.key === "main");
-    if (stMain && stMain.value && !S.prefsRow) {
-      await Cloud.upsert("app_state", [{ key: "main", value: stMain.value }], "owner_id,key");
-    }
-    /* 历史净值：老备份是一行 navhist 装全部，新备份是一只一行 nav:<代码>，两种都认 */
-    if (!Object.keys(S.navHist || {}).length) {
-      const navRows = stRows.filter((x) => x && (x.key === "navhist" || String(x.key).indexOf("nav:") === 0));
-      const legacy = navRows.find((x) => x.key === "navhist");
-      if (legacy && legacy.value && typeof legacy.value === "object") {
-        Object.keys(legacy.value).forEach((c) => putNavSeries(c, legacy.value[c]));
-        await writeNavHistRows();
-      } else if (navRows.length) {
-        try { await Cloud.upsert("app_state", navRows.map((x) => ({ key: x.key, value: x.value })), "owner_id,key"); } catch (e) {}
-        navRows.forEach((x) => putNavSeries(String(x.key).slice(4), Array.isArray(x.value) ? x.value : []));
+       现在的做法：每段独立 try，失败只记录不中断；结束后逐表比条数，把「恢复了什么、
+       跳过什么、哪段失败」一次说清。宁可报「部分恢复」，也不假装成功。 */
+    const r = {
+      h: 0, t: 0, st: 0, div: 0, pnl: 0, cal: 0, snap: 0,
+      skipped: [], fails: []
+    };
+    const 试 = async (名, fn) => {
+      try { await fn(); } catch (e) { r.fails.push(名 + "：" + ((e && e.message) || String(e))); }
+    };
+
+    /* ---------- 持仓：按 code 判重，kind 用备份里的原值 ---------- */
+    await 试("持仓", async () => {
+      const have = {};
+      (S.holdings || []).forEach((x) => { have[String(x.code)] = 1; });
+      const add = (pack.holdings || []).filter((x) => x.code && !have[String(x.code)]).map((x) => ({
+        kind: x.kind === "cash" ? "cash" : "fund",        /* ← 不再一律 fund */
+        code: String(x.code), name: x.name || String(x.code), category: x.category || "",
+        shares: Number(x.shares) || 0, cost: Number(x.cost) || 0,
+        nav: x.nav == null ? null : Number(x.nav), nav_date: x.nav_date || null,
+        status: x.status || "持有", high_rate: Number(x.high_rate) || 0,
+        stop_peak: Number(x.stop_peak) || 0, stop_stage: Number(x.stop_stage) || 0,
+        note: x.note || "", first_buy_date: x.first_buy_date || null,
+        sort_order: Number(x.sort_order) || ((S.holdings || []).length + 1),
+        realized: Number(x.realized) || 0, prev_realized: Number(x.prev_realized) || 0
+      }));
+      if (add.length) { await Cloud.insert("holdings", add); r.h = add.length; }
+    });
+
+    /* ---------- 流水：按「日期+代码+类型+份额+金额」判重，kind 用原值 ---------- */
+    await 试("流水", async () => {
+      const key = (x) => [String(x.trade_date).slice(0, 10), x.code, x.trade_type,
+                          Number(x.shares) || 0, Number(x.amount) || 0].join("|");
+      const have = {};
+      (S.txs || []).forEach((x) => { have[key(x)] = 1; });
+      const add = (pack.transactions || []).filter((x) => x.code && !have[key(x)]).map((x) => ({
+        kind: x.kind === "cash" ? "cash" : "fund",        /* ← 不再一律 fund */
+        code: String(x.code), name: x.name || null,
+        trade_date: String(x.trade_date).slice(0, 10), trade_type: x.trade_type,
+        shares: Number(x.shares) || 0, amount: Number(x.amount) || 0,
+        nav: x.nav == null ? null : Number(x.nav), fee: Number(x.fee) || 0,
+        platform: x.platform || null, note: x.note || ""
+      }));
+      if (add.length) { await Cloud.insert("transactions", add); r.t = add.length; }
+    });
+
+    /* ---------- 配置：全量补缺（本来就有的一律不动） ----------
+       只补缺是刻意的：恢复的语义是「把丢了的补回来」，不是「拿旧备份盖掉现在的」。
+       这样即使备份比现在旧，也不会把新改的止盈线、新拉的通知冲掉。 */
+    await 试("配置", async () => {
+      let 现有 = [];
+      try { 现有 = (await Cloud.select("app_state")) || []; } catch (e) { 现有 = []; }
+      const have = {};
+      现有.forEach((x) => { if (x && x.key) have[String(x.key)] = 1; });
+      const 源 = (pack.app_state || []).filter((x) => x && x.key);
+      const add = 源.filter((x) => !have[String(x.key)])
+                    .map((x) => ({ key: String(x.key), value: x.value }));
+      if (add.length) {
+        await Cloud.upsert("app_state", add, "owner_id,key");
+        r.st = add.length;
       }
-    }
-    if (pack.pnl_daily && pack.pnl_daily.length && !(S.pnl || []).length) {
-      await Cloud.insert("pnl_daily", pack.pnl_daily.map((x) => ({ d: x.d, pnl: Number(x.pnl) || 0, detail: x.detail || null })));
-    }
-    if (pack.pnl_calendar && pack.pnl_calendar.length && !(S.cal || []).length) {
-      await Cloud.insert("pnl_calendar", pack.pnl_calendar.map((x) => ({
-        d: x.d, pnl: Number(x.pnl) || 0, detail: x.detail == null ? null : x.detail
+      const 缺名单 = 源.filter((x) => have[String(x.key)]).map((x) => String(x.key));
+      if (缺名单.length) r.skipped.push("配置已存在 " + 缺名单.length + " 项（未覆盖）");
+    });
+
+    /* ---------- 分红事件：按 代码+除息日 判重 ---------- */
+    await 试("分红事件", async () => {
+      const have = {};
+      (S.divEvents || []).forEach((x) => { have[String(x.code) + "|" + String(x.ex_date).slice(0, 10)] = 1; });
+      const add = (pack.div_events || []).filter((x) => x.code && x.ex_date &&
+        !have[String(x.code) + "|" + String(x.ex_date).slice(0, 10)]).map((x) => ({
+          code: String(x.code), name: x.name || null, ex_date: String(x.ex_date).slice(0, 10),
+          per_share: x.per_share == null ? null : Number(x.per_share),
+          nav: x.nav == null ? null : Number(x.nav),
+          shares: x.shares == null ? null : Number(x.shares),
+          amount: Number(x.amount) || 0, suspect: !!x.suspect, status: x.status || "pending"
+        }));
+      if (add.length) { await Cloud.insert("div_events", add); r.div = add.length; }
+    });
+
+    /* ---------- 逐日盈亏：不写 detail（原表没这列，写了就整段中断） ---------- */
+    await 试("逐日盈亏", async () => {
+      if (!(pack.pnl_daily || []).length || (S.pnl || []).length) return;
+      await Cloud.insert("pnl_daily", pack.pnl_daily.map((x) => ({
+        d: String(x.d).slice(0, 10), pnl: Number(x.pnl) || 0     /* ← 去掉了 detail */
       })));
-    }
-    /* 快照只补今天以前的，避免用旧备份盖掉今天的真实快照 */
-    if (pack.snapshots && pack.snapshots.length) {
-      const old = pack.snapshots
+      r.pnl = pack.pnl_daily.length;
+    });
+
+    /* ---------- 逐日明细 ---------- */
+    await 试("逐日明细", async () => {
+      if (!(pack.pnl_calendar || []).length || (S.cal || []).length) return;
+      await Cloud.insert("pnl_calendar", pack.pnl_calendar.map((x) => ({
+        d: String(x.d).slice(0, 10), pnl: Number(x.pnl) || 0,
+        detail: x.detail == null ? null : x.detail
+      })));
+      r.cal = pack.pnl_calendar.length;
+    });
+
+    /* ---------- 快照：只补今天以前的，避免用旧备份盖掉今天的真实快照 ---------- */
+    await 试("资产快照", async () => {
+      const old = (pack.snapshots || [])
         .filter((x) => x.snap_date && String(x.snap_date).slice(0, 10) < today())
         .map((x) => ({
           snap_date: String(x.snap_date).slice(0, 10),
@@ -17067,24 +17152,49 @@
           total_cost: Number(x.total_cost) || 0,
           pnl: Number(x.pnl) || 0
         }));
-      if (old.length) { try { await Cloud.upsert("snapshots", old, "owner_id,snap_date"); } catch (e) {} }
-    }
-    if (pack.div_events && pack.div_events.length && !(S.divEvents || []).length) {
-      await Cloud.insert("div_events", pack.div_events.map((x) => ({
-        code: x.code, name: x.name, ex_date: x.ex_date,
-        per_share: x.per_share == null ? null : Number(x.per_share),
-        nav: x.nav == null ? null : Number(x.nav),
-        shares: x.shares == null ? null : Number(x.shares),
-        amount: Number(x.amount) || 0, suspect: !!x.suspect, status: x.status || "pending"
-      })));
-    }
+      if (old.length) { await Cloud.upsert("snapshots", old, "owner_id,snap_date"); r.snap = old.length; }
+    });
 
-    await rebuildHoldings({ apply: true });
-    await loadAll();
-    /* 恢复备份 = 整本账都换了，必须 force 重算全部历史 */
-    try { await syncPnl(true); } catch (e) {}
-    try { await snapToday(); } catch (e) {}
-    render();
+    /* ---------- 本地项：头像 / 昵称 / 分红日志 ---------- */
+    await 试("本地设置", async () => {
+      const L = pack.local || {};
+      if (L.avatar) { try { localStorage.setItem(AVATAR_KEY, L.avatar); } catch (e) {} }
+      if (L.nick) { try { localStorage.setItem(NICK_KEY, L.nick); } catch (e) {} }
+      if (L.divLog) { try { localStorage.setItem("fund.divLog", L.divLog); } catch (e) {} }
+    });
+
+    /* ---------- 收尾：按流水重算持仓，再算历史盈亏 ---------- */
+    await 试("重算持仓", async () => {
+      await rebuildHoldings({ apply: true });
+      await loadAll();
+      /* 恢复备份 = 整本账都换了，必须 force 重算全部历史 */
+      try { await syncPnl(true); } catch (e) {}
+      try { await snapToday(); } catch (e) {}
+    });
+
+    /* ---------- 自检：逐表比条数，缺了就说，不假装成功 ---------- */
+    try {
+      const [h2, t2, st2, d2, p2, c2, s2] = await Promise.all([
+        Cloud.select("holdings"), Cloud.select("transactions"), Cloud.select("app_state"),
+        Cloud.select("div_events"), Cloud.select("pnl_daily"), Cloud.select("pnl_calendar"),
+        Cloud.select("snapshots")
+      ]);
+      const 账 = [
+        ["持仓", h2.length, (pack.holdings || []).length],
+        ["流水", t2.length, (pack.transactions || []).length],
+        ["配置", st2.length, (pack.app_state || []).length],
+        ["分红", d2.length, (pack.div_events || []).length],
+        ["逐日盈亏", p2.length, (pack.pnl_daily || []).length],
+        ["逐日明细", c2.length, (pack.pnl_calendar || []).length],
+        ["快照", s2.length, (pack.snapshots || []).length]
+      ];
+      const 短 = 账.filter((x) => x[1] < x[2] * 0.9);
+      if (短.length) {
+        r.fails.push("恢复后仍偏少：" + 短.map((x) => x[0] + " " + x[1] + "/" + x[2]).join("、"));
+      }
+    } catch (e) {}
+
+    try { render(); } catch (e) {}
     return r;
   }
 
