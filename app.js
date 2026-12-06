@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.296";
-  const APP_BUILD = "2.10.296";
+  const APP_VER = "v2.10.297";
+  const APP_BUILD = "2.10.297";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -621,10 +621,37 @@
     return map;
   }
 
+  /* 读全量流水（2026-12-06 修）：
+     原来单次 limit 2000 + 按日期正序，超过 2000 条时后面的交易根本读不到，
+     而 rebuildHoldings 拿这份「残缺账本」重算完还会覆盖写回持仓 ——
+     等于把错的份额和成本正式存下来，且没有任何提示。
+
+     现在改分页：每页 1000，直到取不满为止。
+     ⚠️ 排序必须确定：只按 trade_date 排，同一天多笔的顺序在各页之间不保证一致，
+        会漏行或重复行。所以再叠一个唯一的 id 兜底。
+     ⚠️ 任何一页失败直接抛错 —— 宁可这次重算不做，也不能用半份流水覆盖持仓。 */
   async function fetchLedger() {
-    const rows = await Cloud.select("transactions",
-      (q) => q.order("trade_date", { ascending: true }).limit(TX_FETCH_LIMIT));
-    return rows || [];
+    const PAGE = 1000;
+    const MAX_PAGES = 100;                  // 10 万条上限，超过说明数据出问题了
+    const all = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE;
+      let rows;
+      try {
+        rows = await Cloud.select("transactions", (q) =>
+          q.order("trade_date", { ascending: true })
+           .order("id", { ascending: true })
+           .range(from, from + PAGE - 1));
+      } catch (e) {
+        throw new Error("流水第 " + (page + 1) + " 页读取失败：" + (e && e.message ? e.message : e));
+      }
+      if (!Array.isArray(rows)) throw new Error("流水第 " + (page + 1) + " 页返回异常");
+      if (!rows.length) break;
+      all.push.apply(all, rows);
+      if (rows.length < PAGE) break;
+      if (page === MAX_PAGES - 1) throw new Error("流水超过 " + (MAX_PAGES * PAGE) + " 条，已中止读取");
+    }
+    return all;
   }
 
   /* 「这笔交易发生之前」这只基金有多少份 —— 校验卖出份额用，避免超卖把已实现收益算歪。
@@ -10244,6 +10271,15 @@
 
   async function autoRecordDivs() {
     if (S.divAutoBusy) return;
+    /* 停在「待确认」的事件：只记在本轮内存里，不写库。
+       跑完把这一轮停下的数量汇总成一条提示 ——
+       逐条弹会刷屏，完全不响又等于没提醒（2026-12-06 用户要求「停下时给显眼提示」）。
+       放在函数内而不是模块级：一来每轮天然清空，二来测试截取函数体时能一起带上。 */
+    const divWaitBuf = [];
+    const divWaitPush = (ev, h, reason) => {
+      divWaitBuf.push({ id: ev && ev.id, code: (h && h.code) || (ev && ev.code) || "",
+                        name: (h && h.name) || (ev && ev.name) || "", reason: reason });
+    };
     const todo = (S.divEvents || []).filter((x) => x && divPayDate(x) <= today());
     if (!todo.length) return;
     S.divAutoBusy = true;
@@ -10252,9 +10288,31 @@
       const ev = todo[i];
       const h = (S.holdings || []).find((x) => String(x.code) === String(ev.code));
       if (!h) continue;
+      /* 可疑的完全不入账（2026-12-06 修）：
+         suspect 是「分红比例 > 30%」时打的标，多半是份额折算不是分红，
+         照着入账会把份额和成本一起搞错。停下来等人看。 */
+      if (ev.suspect) {
+        divWaitPush(ev, h, "可疑：分红比例过大，可能是份额折算");
+        continue;
+      }
       const amount = Number(ev.amount) || 0;
-      const nav = Number(ev.nav) || Number(h.nav) || 0;
-      if (!(amount > 0 && nav > 0)) continue;         // 数不全，留给人确认
+      const nav = Number(ev.nav) || 0;
+      /* 不再拿「当前持仓净值」兜底（2026-12-06 修）：
+         再投净值必须是除息日当天的净值，用今天的最新净值算出来的份额是错的，
+         而且错得很像真的（金额对、份额差一点），事后极难发现。缺就等。 */
+      if (!(amount > 0) || !isFinite(amount)) {
+        divWaitPush(ev, h, "金额缺失或非数字");
+        continue;
+      }
+      if (!(nav > 0) || !isFinite(nav)) {
+        divWaitPush(ev, h, "缺除息日净值");
+        continue;
+      }
+      const exDayChk = String(ev.ex_date || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(exDayChk)) {
+        divWaitPush(ev, h, "除息日无效");
+        continue;
+      }
       /* 流水记在「除息日」，不是「发放日」——和支付宝同口径（实测某只红利低波基金：
          11-05 除息净值掉 4.02 元，支付宝当天就用分红补回来只算 -5.46；
          记到 11-06 会让除息日凭空多跌 4.02、到账日又多涨 4.02）。
@@ -10267,16 +10325,40 @@
         Math.abs((Number(t.amount) || 0) - amount) < 0.02;
       const dup = (S.txs || []).find(same);
       let txId = dup && dup.id != null ? String(dup.id) : "";
-      try {
-        if (!dup) {
+
+      /* 先抢事件、再写流水（2026-12-06 改）：
+         原来顺序反了 —— 先写流水、最后才把事件标 done。
+         手机和电脑同时开着、或 App 与 18:00 定时任务同时跑时，
+         两边都会判「还没入账」然后各写一笔，份额凭空多一份。
+         现在用条件更新抢：只有 status 仍是 pending 的那一方改得动，
+         改不动就说明别人已经处理了，直接跳过。
+         写流水失败则把状态改回 pending，留给下一次重试。 */
+      let claimed = false;
+      if (!dup) {
+        try {
+          const got = await Cloud.claim("div_events", ev.id, { status: "done" }, { status: "pending" });
+          claimed = !!(got && got.length);
+          if (!claimed) continue;                     // 别人抢到了，本次不管
+        } catch (e) {
+          continue;                                   // 连抢锁都失败，下次再说
+        }
+        try {
           await applyTrade("分红", h, day, nav, +(amount / nav).toFixed(4), amount, 0,
             "\u7ea2\u5229\u518d\u6295\u8d44\uff08\u81ea\u52a8\u5165\u8d26\uff09", 0,
             lastPlatformOf(h.code));
           const fresh = (S.txs || []).find(same);
           txId = fresh && fresh.id != null ? String(fresh.id) : "";
+        } catch (e) {
+          /* 抢到了但流水没写成：把事件放回 pending，否则这笔分红永远消失 */
+          if (claimed) { try { await Cloud.update("div_events", { status: "pending" }, ev.id); } catch (e2) {} }
+          continue;
         }
-      } catch (e) { continue; }                       // 写库失败就下次再说
-      try { await Cloud.update("div_events", { status: "done" }, ev.id); } catch (e) {}
+      } else {
+        /* 流水已经手动补录过了，只需要把事件收尾（同样要抢，避免两边都改） */
+        try {
+          await Cloud.claim("div_events", ev.id, { status: "done" }, { status: "pending" });
+        } catch (e) {}
+      }
       dropDivArch(ev.id);
       S.divEvents = (S.divEvents || []).filter((x) => String(x.id) !== String(ev.id));
       divLogPush({ id: "DIV-" + ev.id, code: h.code, name: ev.name || h.name, date: day,
@@ -10284,6 +10366,18 @@
       n++;
     }
     S.divAutoBusy = false;
+
+    /* 有停下的就提示一次。文案要说清「没入账」和「为什么」，
+       否则用户以为已经处理完了。 */
+    if (divWaitBuf.length) {
+      const names = divWaitBuf.slice(0, 3).map((x) => x.name || x.code).join("、");
+      const more = divWaitBuf.length > 3 ? " 等 " + divWaitBuf.length + " 笔" : "";
+      try {
+        flash("有 " + divWaitBuf.length + " 笔分红没自动入账（" + names + more +
+              "），原因：" + (divWaitBuf[0].reason || "数据不全") + "，请到持仓页手动确认", 6000);
+      } catch (e) {}
+      try { render(); } catch (e) {}
+    }
     if (n) {
       try { flash("已自动录入 " + n + " 笔分红", 3500); } catch (e) {}
       try { render(); } catch (e) {}
@@ -10294,8 +10388,19 @@
      云端 div_events 的 pending 行是唯一事实源，但上游清理 / 换设备都可能丢；
      这里按 id 存一份，没确认（确认或忽略会删掉档案）就一直留着。
      只存「还没到账」和「已到账未确认」的，最多 200 笔。 */
-  const DIV_ARCH = "fund.divArch";
+  /* 缓存按账号隔离（2026-12-06 修）：
+     原来是固定 key `fund.divArch`，不分账号、退出登录也不清。
+     换号后旧账号的分红档案会被 mergeDivArch 合并进新账号的待处理列表，
+     云端没有的事件也能被「自动入账」写进新账号的流水 —— 这是串数据。
+
+     做法：key 带上账号 id。拿不到 id 时用 "anon"（未登录态），
+     不把旧的无账号缓存归给任何人 —— 那些数据来源不明，宁可从云端重读。 */
+  function archKey(base) {
+    const uid = (S.user && (S.user.id || S.user.uid)) || "";
+    return base + "." + (uid ? String(uid) : "anon");
+  }
   function mergeDivArch(list) {
+    const DIV_ARCH = archKey("fund.divArch");
     let a = {};
     try { a = JSON.parse(localStorage.getItem(DIV_ARCH) || "{}") || {}; } catch (e) { a = {}; }
     (list || []).forEach((x) => { if (x && x.id != null) a[x.id] = x; });
@@ -10309,6 +10414,7 @@
   }
   function dropDivArch(id) {
     if (id == null) return;
+    const DIV_ARCH = archKey("fund.divArch");
     try {
       const a = JSON.parse(localStorage.getItem(DIV_ARCH) || "{}") || {};
       delete a[id];
@@ -10319,8 +10425,8 @@
   /* ---------- 通知本地档案 ----------
      云端 notices 是「当前状态快照」的对照源，上游会滚动清理；
      这里在本地留一份，按 id 去重合并，最多留 400 条。 */
-  const NOTICE_ARCH = "fund.noticeArch";
   function mergeNoticeArch(list) {
+    const NOTICE_ARCH = archKey("fund.noticeArch");
     let a = {};
     try { a = JSON.parse(localStorage.getItem(NOTICE_ARCH) || "{}") || {}; } catch (e) { a = {}; }
     (list || []).forEach((n) => { if (n && n.id) a[n.id] = n; });
@@ -14779,8 +14885,19 @@
       try { await Cloud.update("holdings", { nav: nav }, h.id); } catch (e) {}
     }
     /* 买入 = 你对这次下跌做了处理：把当前回撤记成新的 R0，
-       下次要在这条新基准上再跌满「基础阈值」才会重新提醒 */
-    if (kind === "买入") await resetR0(h.code, shares, (Number(amount) || 0) + (Number(fee) || 0), nav, date);
+       下次要在这条新基准上再跌满「基础阈值」才会重新提醒。
+
+       ⚠️ 两个条件（2026-12-06 修）：
+       ① 只在「持仓重算成功」后才重置。重算失败时 S.holdings 还是旧的，
+          拿旧份额算 R0 会把基准记低，之后该提醒的不提醒。
+       ② 不再传本次买入的增量。上面 rebuildHoldings 已经把这份流水算进去了，
+          h.shares / h.cost 已含本次；再传一遍就是加两次，
+          基准被算高，回撤被算小。原来报的 25.26 → 23.57 就是这个。 */
+    if (kind === "买入" && !rep.failed) {
+      await resetR0(h.code, 0, 0, nav, date);
+    } else if (kind === "买入") {
+      try { flash("加仓基准未更新（持仓重算没跑完），下次刷新后再试", 4000); } catch (e) {}
+    }
     /* 卖出 = 这次止盈已经做了，正在提示的那一档自动消掉 */
     if (kind === "卖出") await markStopForSale(h.code, date);
   }
@@ -15350,9 +15467,9 @@
       busy = true;
       tip.textContent = "刷新中…"; tip.className = "on";
       try {
-        const rows = await Cloud.select("transactions",
-          (q) => q.order("trade_date", { ascending: false }).limit(TX_FETCH_LIMIT));
-        S.txs = rows || [];
+        // 走同一个分页读取（2026-12-06 修）：原来这里也卡 2000 条，
+        // 超过之后 S.txs 只剩最新的 2000 条，后面的重算全是错的
+        S.txs = await fetchLedger();
         await loadAll();
         render();
         flash("已刷新");

@@ -132,13 +132,62 @@
       if (exists === true) throw new Error("这行还在，但更新被拒绝：可能不是这个账号名下的记录");
       throw new Error("连不上数据库，请刷新页面后重试");
     },
-    /* 删除同样先刷会话重试；删不到也查一下，本来就没有就当成功（幂等） */
+    /* 删除（2026-12-06 修）：
+       原实现「两次删都返回空数组 → 当作成功（幂等）」，问题是没法区分三种情况：
+         a) 记录本来就不存在（幂等，可以当成功）
+         b) 登录失效 / 无权限，被 RLS 静默过滤，实际没删掉
+         c) 网络或后端异常
+       而上一层的做法是「空数组就提示已删除」并清掉内存 —— 记录其实还在，
+       刷新后原地复活，用户一头雾水。
+
+       现在分三步判：
+         1. 先确认拿得到 token（拿不到直接报「登录失效」）
+         2. 删一次，有返回行 = 真删了
+         3. 没返回行：再查一次「这条还在不在」
+              · 查得到 → 还在，报失败
+              · 查不到 → 当前账号下已不可见，可以当成功；但明确说明是「不可见」而非「确认不存在」
+              · 查询本身失败 → 结果未确认，不能报成功
+       注意：RLS 下「查不到」不等于「全库不存在」，只代表这个账号看不见。 */
     async remove(table, id) {
       const run = () => cloud.database.from(table).delete().eq("id", id).select();
+
+      let tok = "";
+      try { tok = await cloud.auth.getAccessToken(); } catch (e) { tok = ""; }
+      if (!tok) throw new Error("登录状态已失效，无法确认删除结果，请到「我的」退出后重新登录再试");
+
       let data = unwrap(await run());
       if (data && data.length) return data;
+
       try { await cloud.auth.refreshSession(); } catch (e) {}
       data = unwrap(await run());
+      if (data && data.length) return data;
+
+      /* 两次都空：查一下它到底还在不在 */
+      let rows = null;
+      try {
+        rows = unwrap(await cloud.database.from(table).select("id").eq("id", id).limit(1));
+      } catch (e) { rows = null; }
+
+      if (rows === null) {
+        throw new Error("删除结果未确认（既没删到、也没查成功）。刷新页面看看这条还在不在，别重复点");
+      }
+      if (rows.length) {
+        throw new Error("这条还在，删除没有生效：可能不是这个账号名下的记录，或权限不足");
+      }
+      /* 查不到：当前账号下确实看不见了。语义上只保证「不可见」，不影响使用 */
+      return [];
+    },
+    /* 条件更新 = 抢锁（2026-12-06 加，用于分红防重复入账）：
+       只在 where 条件仍成立时才改，返回被改的行使调用方知道「是不是我抢到的」。
+       手机和电脑同时开着、或者 App 与 18:00 定时任务同时跑，
+       两边都可能先判断「还没入账」再各写一笔流水 —— 加了这个就能只有一方成功。
+
+       用法：claim("div_events", id, {status:"done"}, {status:"pending"})
+       返回 [] 表示别人已经处理过，本次什么都不用做。 */
+    async claim(table, id, patch, cond) {
+      let q = cloud.database.from(table).update(patch).eq("id", id);
+      Object.keys(cond || {}).forEach((k) => { q = q.eq(k, cond[k]); });
+      const data = unwrap(await q.select());
       return data || [];
     },
     async upsert(table, rows, onConflict) {
