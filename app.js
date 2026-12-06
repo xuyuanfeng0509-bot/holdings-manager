@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.299";
-  const APP_BUILD = "2.10.299";
+  const APP_VER = "v2.10.300";
+  const APP_BUILD = "2.10.300";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -11554,6 +11554,19 @@
   const idbSet = (k, v) => idbTx("readwrite", (st) => st.put(v, k));
   const idbDel = (k) => idbTx("readwrite", (st) => st.delete(k));
 
+  /* 反向：Blob → dataURL（导出备份时用）。
+     头像主存 IndexedDB（Blob），localStorage 只在老版本里存过 dataURL，
+     所以导出必须走 IndexedDB，读 localStorage 会读空（2026-12-06 修）。 */
+  function blobToDataUrl(b) {
+    return new Promise((res, rej) => {
+      try {
+        const fr = new FileReader();
+        fr.onload = () => res(String(fr.result || ""));
+        fr.onerror = () => rej(fr.error || new Error("读头像失败"));
+        fr.readAsDataURL(b);
+      } catch (e) { rej(e); }
+    });
+  }
   function dataUrlToBlob(u) {
     const s = String(u || "");
     const i = s.indexOf(",");
@@ -16939,13 +16952,28 @@
          它们不进云端表（头像是个 dataURL，放 app_state 会让每次读配置都带一大坨），
          但放进备份包里成本几乎为零，恢复时写回本地即可。 */
       const 本地 = {};
+      /* 头像：主存在 IndexedDB（Blob）。老版本把 dataURL 存在 localStorage，
+         两条路都试一遍，哪个有就用哪个。 */
       try {
-        const av = localStorage.getItem(AVATAR_KEY);
-        const nk = localStorage.getItem(NICK_KEY);
-        const dl = localStorage.getItem("fund.divLog");
-        if (av) 本地.avatar = av;
-        if (nk) 本地.nick = nk;
-        if (dl) 本地.divLog = dl;
+        const blob = await idbGet(AVATAR_KEY);
+        if (blob && blob.size) 本地.avatar = await blobToDataUrl(blob);
+        else {
+          const av = localStorage.getItem(AVATAR_KEY);
+          if (av) 本地.avatar = av;
+        }
+      } catch (e) {}
+      try { 本地.nick = localStorage.getItem(NICK_KEY) || ""; } catch (e) {}
+      try { 本地.divLog = localStorage.getItem("fund.divLog") || ""; } catch (e) {}
+      /* 分红 / 通知档案：设计意图就是「云端清理后本地留一份」，
+         所以它们比云端更值钱，必须进备份。
+         key 带账号后缀（2026-12-06 改为按账号隔离），按当前账号取。 */
+      try {
+        const da = localStorage.getItem(archKey("fund.divArch"));
+        if (da) 本地.divArch = da;
+      } catch (e) {}
+      try {
+        const na = localStorage.getItem(archKey("fund.noticeArch"));
+        if (na) 本地.noticeArch = na;
       } catch (e) {}
       const pack = {
         app: "持仓管家", ver: 3, at: new Date().toISOString(),
@@ -17158,9 +17186,23 @@
     /* ---------- 本地项：头像 / 昵称 / 分红日志 ---------- */
     await 试("本地设置", async () => {
       const L = pack.local || {};
-      if (L.avatar) { try { localStorage.setItem(AVATAR_KEY, L.avatar); } catch (e) {} }
+      /* 头像：dataURL → Blob 存进 IndexedDB，和 App 平时存图的方式一致；
+         再顺手清掉 localStorage 里的旧副本，免得两处不一致。 */
+      if (L.avatar) {
+        try {
+          await idbSet(AVATAR_KEY, dataUrlToBlob(L.avatar));
+          localStorage.removeItem(AVATAR_KEY);
+          AV_READY = false;                    /* 让 bootAvatar 重新加载 */
+          await bootAvatar();
+        } catch (e) {
+          try { localStorage.setItem(AVATAR_KEY, L.avatar); } catch (e2) {}
+        }
+      }
       if (L.nick) { try { localStorage.setItem(NICK_KEY, L.nick); } catch (e) {} }
       if (L.divLog) { try { localStorage.setItem("fund.divLog", L.divLog); } catch (e) {} }
+      /* 档案写回当前账号名下（用 archKey 拼后缀，不能写成全局 key） */
+      if (L.divArch) { try { localStorage.setItem(archKey("fund.divArch"), L.divArch); } catch (e) {} }
+      if (L.noticeArch) { try { localStorage.setItem(archKey("fund.noticeArch"), L.noticeArch); } catch (e) {} }
     });
 
     /* ---------- 收尾：按流水重算持仓，再算历史盈亏 ---------- */
