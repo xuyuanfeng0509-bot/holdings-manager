@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.300";
-  const APP_BUILD = "2.10.300";
+  const APP_VER = "v2.10.301";
+  const APP_BUILD = "2.10.301";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -10343,9 +10343,14 @@
           continue;                                   // 连抢锁都失败，下次再说
         }
         try {
+          /* 第 9 个参数是 divEventId（2026-12-06 加）：
+             写进 transactions.div_event_id，配合唯一索引让数据库保证
+             「同一分红事件只产生一条流水」。App 端的抢锁仍有窗口
+             （抢到后写流水失败、回滚也失败 → 事件 done 但流水没有），
+             有了这一列，重试时第二次插入会被数据库直接拒绝，不会多一份份额。 */
           await applyTrade("分红", h, day, nav, +(amount / nav).toFixed(4), amount, 0,
             "\u7ea2\u5229\u518d\u6295\u8d44\uff08\u81ea\u52a8\u5165\u8d26\uff09", 0,
-            lastPlatformOf(h.code));
+            lastPlatformOf(h.code), ev.id);
           const fresh = (S.txs || []).find(same);
           txId = fresh && fresh.id != null ? String(fresh.id) : "";
         } catch (e) {
@@ -14871,13 +14876,17 @@
 
   /* amount 一律是「确认金额」（不含手续费）；fee 单独记。
      写入顺序：先落流水（唯一账本），再按流水重算持仓 —— 不再手写加减。 */
-  async function applyTrade(kind, h, date, nav, shares, amount, fee, note, disc, platform) {
-    await Cloud.insert("transactions", [{
+  async function applyTrade(kind, h, date, nav, shares, amount, fee, note, disc, platform, divEventId) {
+    /* divEventId 只有「自动分红入账」会传，平常买卖是 undefined。
+       带上它之后，同一事件重复入账会被唯一索引 transactions_div_event_key 拒绝。 */
+    const 行 = {
       kind: "fund", code: h.code, name: h.name, trade_date: date,
       trade_type: kind, shares: shares, amount: amount, nav: nav || null, fee: fee,
       platform: platform || null,
       note: noteWithDisc(note, disc)
-    }]);
+    };
+    if (divEventId != null) 行.div_event_id = divEventId;
+    await Cloud.insert("transactions", [行]);
     /* 写库已经成功了，重算只是刷新：抛出去会被上层当成「写入失败」，让人重录 */
     let rep = { failed: 0 };
     try {
@@ -16938,14 +16947,37 @@
   async function exportAll() {
     try {
       flash("正在打包…", 30000);
+      /* 分页取全量（2026-12-06 修）：
+         以前每张表只 select 一次，而服务端单次返回有上限（默认 1000 行），
+         超过就静默截断、照样提示「导出成功」。180 条流水时看不出来，
+         等流水涨到 1000+ 就会出现「备份看着正常、恢复少一截」。
+         这里统一走 range 分页，取不满一页为止。 */
+      const 全量 = async (表, 排序列) => {
+        const PAGE = 1000, MAX = 100;
+        const all = [];
+        for (let page = 0; page < MAX; page++) {
+          const from = page * PAGE;
+          const rows = await Cloud.select(表, (q) => {
+            let qq = q.range(from, from + PAGE - 1);
+            if (排序列) qq = qq.order(排序列, { ascending: true });
+            return qq;
+          });
+          if (!Array.isArray(rows)) throw new Error(表 + " 第 " + (page + 1) + " 页返回异常");
+          if (!rows.length) break;
+          all.push.apply(all, rows);
+          if (rows.length < PAGE) break;
+          if (page === MAX - 1) throw new Error(表 + " 超过 " + (MAX * PAGE) + " 条，已中止导出");
+        }
+        return all;
+      };
       const [h, t, st, p, pc, d, s] = await Promise.all([
-        Cloud.select("holdings"),
-        Cloud.select("transactions"),
-        Cloud.select("app_state"),
-        Cloud.select("pnl_daily"),
-        Cloud.select("pnl_calendar"),
-        Cloud.select("div_events"),
-        Cloud.select("snapshots")
+        全量("holdings", "code"),
+        全量("transactions", "id"),
+        全量("app_state", "key"),
+        全量("pnl_daily", "d"),
+        全量("pnl_calendar", "d"),
+        全量("div_events", "id"),
+        全量("snapshots", "snap_date")
       ]);
       /* 本地才有的几项也一起打包（2026-12-06 加）：
          头像、昵称、分红入账记录原本只存在手机本地，换设备就丢。
@@ -17076,6 +17108,7 @@
        跳过什么、哪段失败」一次说清。宁可报「部分恢复」，也不假装成功。 */
     const r = {
       h: 0, t: 0, st: 0, div: 0, pnl: 0, cal: 0, snap: 0,
+      txOk: false,                     /* 流水段是否真的跑完（决定要不要重算） */
       skipped: [], fails: []
     };
     const 试 = async (名, fn) => {
@@ -17100,29 +17133,68 @@
       if (add.length) { await Cloud.insert("holdings", add); r.h = add.length; }
     });
 
-    /* ---------- 流水：按「日期+代码+类型+份额+金额」判重，kind 用原值 ---------- */
+    /* ---------- 流水（2026-12-06 重写判重与排序） ----------
+       老版本三个毛病：
+       ① 判重只看「日期+代码+类型+份额+金额」—— 两个平台同一天买同一只、份额金额恰好相同，
+          第二笔会被当成重复跳过；同一笔交易真发生两次也只补一次。
+       ② 不写 created_at —— 账本按「交易日 → 录入时间 → id」排，
+          同一天先买后卖的顺序会因插入顺序而变，买卖颠倒能把份额算成两倍。
+       ③ 只补一次，不按出现次数配。
+
+       现在：判重键带上 created_at / platform / fee（分辨平台与录入时刻），
+       并按「备份里出现 N 次、库里现有 M 次，补 N−M 次」来配对；
+       created_at 原样写回，顺序就和备份里一致。 */
     await 试("流水", async () => {
-      const key = (x) => [String(x.trade_date).slice(0, 10), x.code, x.trade_type,
-                          Number(x.shares) || 0, Number(x.amount) || 0].join("|");
-      const have = {};
-      (S.txs || []).forEach((x) => { have[key(x)] = 1; });
-      const add = (pack.transactions || []).filter((x) => x.code && !have[key(x)]).map((x) => ({
-        kind: x.kind === "cash" ? "cash" : "fund",        /* ← 不再一律 fund */
-        code: String(x.code), name: x.name || null,
-        trade_date: String(x.trade_date).slice(0, 10), trade_type: x.trade_type,
-        shares: Number(x.shares) || 0, amount: Number(x.amount) || 0,
-        nav: x.nav == null ? null : Number(x.nav), fee: Number(x.fee) || 0,
-        platform: x.platform || null, note: x.note || ""
-      }));
+      const key = (x) => [
+        String(x.trade_date || "").slice(0, 10), String(x.code || ""), String(x.trade_type || ""),
+        Number(x.shares) || 0, Number(x.amount) || 0,
+        Number(x.fee) || 0, String(x.platform || ""),
+        String(x.created_at || "")
+      ].join("|");
+      /* 库里现有：按 key 计次 */
+      const 有 = {};
+      (S.txs || []).forEach((x) => { const k = key(x); 有[k] = (有[k] || 0) + 1; });
+      /* 备份：按 key 分组，算出每个 key 要补几笔 */
+      const 需 = {};
+      const 源 = (pack.transactions || []).filter((x) => x && x.code && x.trade_date);
+      源.forEach((x) => { const k = key(x); (需[k] = 需[k] || { n: 0, list: [] }).n++; 需[k].list.push(x); });
+
+      const add = [];
+      Object.keys(需).forEach((k) => {
+        const 差 = 需[k].n - (有[k] || 0);
+        if (差 <= 0) return;
+        /* 只补缺的那几笔；同 key 多笔时取前面几笔（内容相同，取哪笔都一样） */
+        需[k].list.slice(0, 差).forEach((x) => {
+          add.push({
+            kind: x.kind === "cash" ? "cash" : "fund",
+            code: String(x.code), name: x.name || null,
+            trade_date: String(x.trade_date).slice(0, 10), trade_type: x.trade_type,
+            shares: Number(x.shares) || 0, amount: Number(x.amount) || 0,
+            nav: x.nav == null ? null : Number(x.nav), fee: Number(x.fee) || 0,
+            platform: x.platform || null, note: x.note || "",
+            /* ← 关键：保留原录入时间。不写的话数据库填 now()，
+               同一天多笔的顺序就变成「谁先插谁在前」，买卖可能颠倒。 */
+            created_at: x.created_at || undefined
+          });
+        });
+      });
       if (add.length) { await Cloud.insert("transactions", add); r.t = add.length; }
+      r.txOk = true;
     });
 
     /* ---------- 配置：全量补缺（本来就有的一律不动） ----------
        只补缺是刻意的：恢复的语义是「把丢了的补回来」，不是「拿旧备份盖掉现在的」。
        这样即使备份比现在旧，也不会把新改的止盈线、新拉的通知冲掉。 */
     await 试("配置", async () => {
-      let 现有 = [];
-      try { 现有 = (await Cloud.select("app_state")) || []; } catch (e) { 现有 = []; }
+      /* 查不到 ≠ 没有（2026-12-06 修）：
+         以前 catch 里把 现有 设成 []，于是所有 key 都被判成「缺」，
+         接着把旧备份的配置全写进去 —— 用户新改的止盈线、月结余、通知会被冲掉，
+         而结果里还报告「恢复成功」。断网一次就够。 */
+      let 现有 = null;
+      try { 现有 = await Cloud.select("app_state"); } catch (e) { 现有 = null; }
+      if (!Array.isArray(现有)) {
+        throw new Error("读不到现有配置，为避免覆盖已有设置，本次不恢复配置");
+      }
       const have = {};
       现有.forEach((x) => { if (x && x.key) have[String(x.key)] = 1; });
       const 源 = (pack.app_state || []).filter((x) => x && x.key);
@@ -17138,7 +17210,17 @@
 
     /* ---------- 分红事件：按 代码+除息日 判重 ---------- */
     await 试("分红事件", async () => {
+      /* 判重要看云端全量，不能只看内存里的待处理（2026-12-06 修）：
+         S.divEvents 只有 pending 的，已 done 的查不到 ——
+         备份里同时含「已 done」和「真缺的」两笔时，会一起插进去，
+         撞唯一约束导致整批失败，**连真缺的那笔也没恢复**。 */
+      let 云端 = null;
+      try { 云端 = await Cloud.select("div_events"); } catch (e) { 云端 = null; }
+      if (!Array.isArray(云端)) {
+        throw new Error("读不到云端分红事件，为避免插入冲突，本次不恢复分红");
+      }
       const have = {};
+      云端.forEach((x) => { if (x && x.code && x.ex_date) have[String(x.code) + "|" + String(x.ex_date).slice(0, 10)] = 1; });
       (S.divEvents || []).forEach((x) => { have[String(x.code) + "|" + String(x.ex_date).slice(0, 10)] = 1; });
       const add = (pack.div_events || []).filter((x) => x.code && x.ex_date &&
         !have[String(x.code) + "|" + String(x.ex_date).slice(0, 10)]).map((x) => ({
@@ -17151,23 +17233,37 @@
       if (add.length) { await Cloud.insert("div_events", add); r.div = add.length; }
     });
 
-    /* ---------- 逐日盈亏：不写 detail（原表没这列，写了就整段中断） ---------- */
+    /* ---------- 逐日盈亏：按日期补缺（2026-12-06 修） ----------
+       以前只要库里有一天数据就整段跳过，比如备份 10 天、库里已有 9 天，
+       那缺的那 1 天永远补不上。现在逐日比对，缺哪天补哪天；已有的不覆盖。 */
     await 试("逐日盈亏", async () => {
-      if (!(pack.pnl_daily || []).length || (S.pnl || []).length) return;
-      await Cloud.insert("pnl_daily", pack.pnl_daily.map((x) => ({
-        d: String(x.d).slice(0, 10), pnl: Number(x.pnl) || 0     /* ← 去掉了 detail */
-      })));
-      r.pnl = pack.pnl_daily.length;
+      const 源 = (pack.pnl_daily || []).filter((x) => x && x.d);
+      if (!源.length) return;
+      let 现有 = null;
+      try { 现有 = await Cloud.select("pnl_daily"); } catch (e) { 现有 = null; }
+      if (!Array.isArray(现有)) throw new Error("读不到现有逐日盈亏，本次不恢复");
+      const have = {};
+      现有.forEach((x) => { have[String(x.d).slice(0, 10)] = 1; });
+      const add = 源.filter((x) => !have[String(x.d).slice(0, 10)]).map((x) => ({
+        d: String(x.d).slice(0, 10), pnl: Number(x.pnl) || 0     /* 不写 detail */
+      }));
+      if (add.length) { await Cloud.insert("pnl_daily", add); r.pnl = add.length; }
     });
 
-    /* ---------- 逐日明细 ---------- */
+    /* ---------- 逐日明细：同样按日期补缺 ---------- */
     await 试("逐日明细", async () => {
-      if (!(pack.pnl_calendar || []).length || (S.cal || []).length) return;
-      await Cloud.insert("pnl_calendar", pack.pnl_calendar.map((x) => ({
+      const 源 = (pack.pnl_calendar || []).filter((x) => x && x.d);
+      if (!源.length) return;
+      let 现有 = null;
+      try { 现有 = await Cloud.select("pnl_calendar"); } catch (e) { 现有 = null; }
+      if (!Array.isArray(现有)) throw new Error("读不到现有逐日明细，本次不恢复");
+      const have = {};
+      现有.forEach((x) => { have[String(x.d).slice(0, 10)] = 1; });
+      const add = 源.filter((x) => !have[String(x.d).slice(0, 10)]).map((x) => ({
         d: String(x.d).slice(0, 10), pnl: Number(x.pnl) || 0,
         detail: x.detail == null ? null : x.detail
-      })));
-      r.cal = pack.pnl_calendar.length;
+      }));
+      if (add.length) { await Cloud.insert("pnl_calendar", add); r.cal = add.length; }
     });
 
     /* ---------- 快照：只补今天以前的，避免用旧备份盖掉今天的真实快照 ---------- */
@@ -17180,7 +17276,16 @@
           total_cost: Number(x.total_cost) || 0,
           pnl: Number(x.pnl) || 0
         }));
-      if (old.length) { await Cloud.upsert("snapshots", old, "owner_id,snap_date"); r.snap = old.length; }
+      /* 只插缺的日期，不 upsert 覆盖（2026-12-06 修）：
+         以前用 upsert，旧备份会把今天之前已有的真实快照盖成旧值
+         （实测：库里 1100 元被旧备份的 900 元覆盖）。 */
+      let 现有 = null;
+      try { 现有 = await Cloud.select("snapshots"); } catch (e) { 现有 = null; }
+      if (!Array.isArray(现有)) throw new Error("读不到现有快照，本次不恢复");
+      const have = {};
+      现有.forEach((x) => { have[String(x.snap_date).slice(0, 10)] = 1; });
+      const add = old.filter((x) => !have[String(x.snap_date).slice(0, 10)]);
+      if (add.length) { await Cloud.insert("snapshots", add); r.snap = add.length; }
     });
 
     /* ---------- 本地项：头像 / 昵称 / 分红日志 ---------- */
@@ -17205,14 +17310,30 @@
       if (L.noticeArch) { try { localStorage.setItem(archKey("fund.noticeArch"), L.noticeArch); } catch (e) {} }
     });
 
-    /* ---------- 收尾：按流水重算持仓，再算历史盈亏 ---------- */
-    await 试("重算持仓", async () => {
-      await rebuildHoldings({ apply: true });
-      await loadAll();
-      /* 恢复备份 = 整本账都换了，必须 force 重算全部历史 */
-      try { await syncPnl(true); } catch (e) {}
-      try { await snapToday(); } catch (e) {}
-    });
+    /* ---------- 收尾：只有流水确认补齐了，才按流水重算 ----------
+       「每段失败不影响下一段」对无依赖的段成立，对这里不成立（2026-12-06 修）：
+       以前流水插入失败，程序照样调 rebuildHoldings —— 它拿到的是**不完整的流水**，
+       按这份残缺账本把持仓覆盖写回，持仓会凭空减少甚至归零。
+       宁可这次不重算，等用户把流水补齐再来。 */
+    if (!r.txOk) {
+      r.fails.push("流水未完整恢复，已跳过重算（避免用残缺账本覆盖持仓）");
+    } else {
+      await 试("重算持仓", async () => {
+        const rep = await rebuildHoldings({ apply: true });
+        if (rep && rep.failed) r.fails.push("重算持仓有 " + rep.failed + " 处写库失败");
+        await loadAll();
+        /* 恢复备份 = 整本账都换了，必须 force 重算全部历史 */
+        try {
+          const led = await syncPnl(true);
+          if (led && led.missing && led.missing.length) {
+            r.fails.push("重算盈亏时 " + led.missing.length + " 只基金缺净值，历史可能不完整");
+          }
+        } catch (e) {
+          r.fails.push("重算盈亏失败：" + ((e && e.message) || e));
+        }
+        try { await snapToday(); } catch (e) {}
+      });
+    }
 
     /* ---------- 自检：逐表比条数，缺了就说，不假装成功 ---------- */
     try {
