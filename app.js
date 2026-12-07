@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.301";
-  const APP_BUILD = "2.10.301";
+  const APP_VER = "v2.10.306";
+  const APP_BUILD = "2.10.306";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -224,6 +224,7 @@
     qCode: null,        // 行情详情页正在看的那条（自选里点进来的 q）
     qTrend: null,       // 它当天分时的缓存，切走就丢
     qKl: { day: null, week: null, month: null },   // 日/周/月K 各自的缓存
+    qYest: null,        // 上一交易日行情：按标的/市场日期隔离，与图表日K无关
     qMode: "minute",    // 行情页看的是「分时」还是「日K」
     qTimer: null,       // 行情详情页的刷新定时器
     qGen: 0,            // 行情页渲染代次：上一次没回来的异步任务据此作废
@@ -2081,6 +2082,167 @@
              } };
   }
 
+  /* 上一交易日按标的所在市场的日期筛选，不按手机时区或日历减一天。
+     数据独立于图表日K，首次进入即加载；切视图不改变这个比较基准。 */
+  function quoteMarketDay(q, now) {
+    const us = /^us/i.test(q) || /^em:(10[567]\.|100\.(SPX|NDX100|NDX|DJIA)$)/i.test(q);
+    const zone = us ? "America/New_York" : (/^em:100\.N225$/i.test(q) ? "Asia/Tokyo" : "Asia/Shanghai");
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(now || new Date());
+    const part = (type) => parts.find((x) => x.type === type).value;
+    return part("year") + "-" + part("month") + "-" + part("day");
+  }
+
+  function quotePreviousChange(rows, before) {
+    const byDate = {};
+    (rows || []).forEach((r) => {
+      const d = String(r.d || "").slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d < before && Number(r.c) > 0) byDate[d] = r;
+    });
+    const dates = Object.keys(byDate).sort();
+    if (!dates.length) return null;
+    const last = byDate[dates[dates.length - 1]];
+    const raw = last.pct;
+    let pct = raw != null && String(raw).trim() !== "" && isFinite(Number(raw)) ? Number(raw) : null;
+    if (pct == null && dates.length >= 2) {
+      const prev = byDate[dates[dates.length - 2]];
+      pct = (Number(last.c) / Number(prev.c) - 1) * 100;
+    }
+    return pct != null && isFinite(pct) ? { date: dates[dates.length - 1], pct: pct } : null;
+  }
+
+  /* 东财历史接口可能不带 CORS；fetch 失败后使用其 cb JSONP 协议。
+     仅加载公开行情，不读取账号数据；所有路径都带超时并清理回调。 */
+  async function quoteHistoryJson(url, jsonp) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+    try {
+      const r = await fetch(url, { cache: "no-store", signal: ctrl ? ctrl.signal : undefined });
+      if (!r.ok) throw new Error("行情请求失败");
+      return await r.json();
+    } catch (e) {
+      if (!jsonp) throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return new Promise((resolve, reject) => {
+      const fn = "q_yest_" + (++scriptSeq);
+      const el = document.createElement("script");
+      let done = false;
+      const finish = (data, error) => {
+        if (done) return;
+        done = true;
+        clearTimeout(tid);
+        if (el.parentNode) el.parentNode.removeChild(el);
+        try { delete window[fn]; } catch (e) { window[fn] = undefined; }
+        error ? reject(error) : resolve(data);
+      };
+      const tid = setTimeout(() => finish(null, new Error("行情请求超时")), 6000);
+      window[fn] = (data) => finish(data);
+      el.onerror = () => finish(null, new Error("行情请求失败"));
+      el.onload = () => { if (!done) finish(null, new Error("行情返回空")); };
+      el.src = url + "&cb=" + fn;
+      document.head.appendChild(el);
+    });
+  }
+
+  async function quoteDailyRows(q, before) {
+    const end = new Date(before + "T00:00:00Z");
+    end.setUTCDate(end.getUTCDate() - 1);
+    const cutoff = end.toISOString().slice(0, 10);
+    if (!/^em:/.test(q)) {
+      try {
+        const j = await quoteHistoryJson("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=" +
+          encodeURIComponent(q + ",day,," + cutoff + ",6,qfq"), false);
+        const d = j && j.data && j.data[q];
+        const rows = d && (d.qfqday || d.day);
+        const out = (rows || []).map((x) => ({ d: x[0], c: Number(x[2]) }));
+        if (quotePreviousChange(out, before)) return out;
+      } catch (e) {}  // 腾讯不覆盖的标的，继续查东财候选
+    }
+    const cands = klineCandidates(q);
+    for (let i = 0; i < cands.length; i++) {
+      try {
+        const url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=" +
+          encodeURIComponent(cands[i]) + "&klt=101&fqt=1&lmt=6&end=" + cutoff.replace(/-/g, "") +
+          "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61";
+        const j = await quoteHistoryJson(url, true);
+        const rows = j && j.data && j.data.klines;
+        const out = (rows || []).map((x) => {
+          const a = String(x).split(",");
+          return { d: a[0], c: Number(a[2]), pct: a[8] };
+        });
+        if (quotePreviousChange(out, before)) return out;
+      } catch (e) {}
+    }
+    throw new Error("暂未取得上一交易日行情");
+  }
+
+  async function loadQuotePrevious(q, before) {
+    if (q.indexOf("jj") === 0) {
+      /* 场外基金净值可能晚公布。用实际市场交易日作日期基准；
+         当天应有的净值未公布时不拿更早净值冒充昨日。 */
+      const days = await quoteDailyRows("sh000001", before);
+      const target = quotePreviousChange(days, before);
+      if (!target) throw new Error("暂未取得上一交易日日期");
+      const pts = await loadFundData(q.slice(2));
+      const row = pts.find((p) => quoteMarketDay(q, new Date(p.t)) === target.date);
+      if (!row || row.pct == null || String(row.pct).trim() === "" || !isFinite(Number(row.pct))) {
+        throw new Error(target.date + " 净值尚未更新");
+      }
+      return { date: target.date, pct: Number(row.pct) };
+    }
+    const result = quotePreviousChange(await quoteDailyRows(q, before), before);
+    if (!result) throw new Error("上一交易日数据不足");
+    return result;
+  }
+
+  async function fetchYest() {
+    const q = S.qCode;
+    if (!q || S.page !== "quote") return;
+    const day = quoteMarketDay(q);
+    const key = q + "|" + day;
+    const old = S.qYest;
+    if (old && old.key === key &&
+        (old.status !== "error" || Date.now() - old.at < 60000)) { fillYest(); return; }
+    const state = { key: key, q: q, day: day, status: "loading", result: null, error: "", at: Date.now() };
+    S.qYest = state;
+    fillYest();
+    const current = () => S.qYest === state && S.qCode === q && S.page === "quote" && quoteMarketDay(q) === day;
+    try {
+      const result = await loadQuotePrevious(q, day);
+      if (!current()) return;
+      state.result = result;
+      state.status = "ready";
+    } catch (e) {
+      if (!current()) return;
+      state.status = "error";
+      state.error = e && e.message ? e.message : "暂未取得上一交易日行情";
+    } finally {
+      if (current()) { state.at = Date.now(); fillYest(); }
+    }
+  }
+
+  function fillYest() {
+    const el = $("qYest");
+    if (!el) return;
+    const state = S.qYest;
+    const current = state && state.q === S.qCode && state.day === quoteMarketDay(S.qCode);
+    const result = current && state.status === "ready" ? state.result : null;
+    let txt = "昨日涨跌 " + (current && state.status === "error" ? "待更新" : "加载中");
+    let cls = "", title = current ? state.error : "";
+    if (result) {
+      const n = Number(result.pct.toFixed(2));  // -0.00 归零；真正为零使用中性色
+      txt = "昨日涨跌 " + (n > 0 ? "+" : "") + n.toFixed(2) + "%";
+      cls = n > 0 ? " up" : (n < 0 ? " down" : "");
+      title = "上一交易日：" + result.date + "；当日涨跌幅";
+    }
+    el.textContent = txt;
+    el.className = "qyest" + cls;
+    el.title = title || "上一交易日涨跌幅，按标的市场日期计算";
+  }
+
   function drawTrend(t, dp, mode) {
     try {
       drawTrendInner(t, dp, mode);
@@ -2358,6 +2520,8 @@
        顺带把最后一个值写进图例 —— 想知道均价/昨收现在多少，不用拿手指去戳图 */
     /* 右上角那句状态：靠数据本身判断，不猜节假日日历 ——
        最后一个点的日期是不是今天、是不是已经走到时段末尾、开盘前还是后 */
+    fillYest();
+
     const statEl = $("qStat");
     if (statEl) {
       let lab = "", cl = "", sd = "", ok = true;
@@ -3269,7 +3433,9 @@
         "</div>" +
       "</div>" +
       '<div class="card qcard">' +
-        (isJj ? "" :
+        (isJj ? '<div class="qtabs"><span class="qright">' +
+          '<span class="qyest" id="qYest"></span><span class="qstat" id="qStat"></span>' +
+          '</span></div>' :
           '<div class="qtabs">' +
             '<span class="qt' + (mode === "minute" ? " on" : "") + '" data-m="minute">\u5206\u65f6</span>' +
             '<span class="qt' + (mode === "five" ? " on" : "") + '" data-m="five">\u4e94\u65e5</span>' +
@@ -3277,7 +3443,11 @@
             '<span class="qt' + (mode === "week" ? " on" : "") + '" data-m="week">\u5468K</span>' +
             '<span class="qt' + (mode === "month" ? " on" : "") + '" data-m="month">\u6708K</span>' +
             /* 右上角状态：盘中 / 已收盘 / 未开盘 / 休市，前面带日期 */
-            '<span class="qstat" id="qStat"></span>' +
+            /* 右侧两行：昨日涨跌在上，日期与行情状态在下 */
+            '<span class="qright">' +
+              '<span class="qyest" id="qYest"></span>' +
+              '<span class="qstat" id="qStat"></span>' +
+            '</span>' +
           "</div>" +
           /* 图例不能挤在 tab 那一行：5 档 tab + 两个带数值的图例，碰上 8 位数的指数
              （纳指 28427.88）就会把「分时」压成竖排两个字。单独一行，谁也不用让位。
@@ -3346,6 +3516,7 @@
     const KLT = { day: 101, week: 102, month: 103 };
 
     const paint = () => {
+      fetchYest();
       if (S.qMode !== "minute") {
         const la = $("qLegAvg"), lp = $("qLegPre");
         if (la) la.style.display = "none";
@@ -3416,6 +3587,7 @@
       S.qTrend = null;
       S.qFive = null;                    // 五日是另一只标的的数据，跟着一起清
       S.qKl = { day: null, week: null, month: null };
+      S.qYest = null;
       S.qMode = "minute";                // 换一只就回到分时
       S.qGen = (S.qGen || 0) + 1;        // 旧的一批异步任务作废
       render();
@@ -3479,8 +3651,15 @@
       });
     };
 
-    /* 场外基金没有分时也没有日K，说明一句就停，不空转着打接口 */
-    if (isJj) { msg("\u573a\u5916\u57fa\u91d1\u6309\u65e5\u516c\u5e03\u51c0\u503c\uff0c\u6ca1\u6709\u76d8\u4e2d\u8d70\u52bf"); return; }
+    /* 昨日数据独立启动：不能等到分时加载成功或切过一次日K才请求。 */
+    fetchYest();
+    /* 场外基金没有分时，但同样提供上一交易日净值涨跌。 */
+    if (isJj) {
+      const stat = $("qStat");
+      if (stat) stat.textContent = /^\d{4}-\d{2}-\d{2}$/.test(d.time || "") ? d.time + " 净值" : "按日公布净值";
+      msg("\u573a\u5916\u57fa\u91d1\u6309\u65e5\u516c\u5e03\u51c0\u503c\uff0c\u6ca1\u6709\u76d8\u4e2d\u8d70\u52bf");
+      return;
+    }
 
     /* 每次进入这个函数都换一代：上一次还没回来的 boot 就不许再动 DOM 了。
        否则两次渲染交错，前一个 boot 会把后一个刚建好的图表实例带走 —— 
@@ -3509,6 +3688,7 @@
     const loop = async () => {
       await boot();
       if (S.qGen !== gen || S.page !== "quote" || S.qCode !== q) return;
+      fetchYest();   // 页面跨市场日期后更新比较基准；成功结果复用，失败限频重试
       /* 数据点还新鲜（15 分钟内）就是盘中，3 秒一刷；否则放慢，不空转 */
       const age = sessionAge();
       const live = age == null ? true : age < 15 * 60 * 1000;
@@ -3580,6 +3760,7 @@
   const MG_W = 200, MG_H = 46;
   const MG_KLAB = { minute: "\u5206\u65f6", day: "\u65e5K", week: "\u5468K", month: "\u6708K" };
   const MG_KLT = { day: 101, week: 102, month: 103 };
+  /* 昨日涨跌的日K是否正在补 —— 挂在 S 上而不是 let，见 3377 附近注释。 */
   const MG_LMT = { day: 60, week: 52, month: 36 };
 
   /* 分时：一条折线，涨红跌绿（按最后一个点相对昨收判） */
@@ -3711,6 +3892,7 @@
         S.qFive = null;
         S.qMode = "minute";
         S.qKl = { day: null, week: null, month: null };
+        S.qYest = null;
         S.qGen = (S.qGen || 0) + 1;
         S.quoteFrom = "multi";        // 返回时回到多股同列，不要一步跳回自选
         S.page = "quote";
@@ -3886,6 +4068,7 @@
       S.qFive = null;
       S.qMode = "minute";
       S.qKl = { day: null, week: null, month: null };
+      S.qYest = null;
       S.qGen = (S.qGen || 0) + 1;
       S.quoteFrom = null;
       S.page = "quote";

@@ -631,12 +631,19 @@ body{overscroll-behavior-y:contain}
   white-space:nowrap;flex:0 0 auto}      /* nowrap：宁可整条横滑，也不许竖排 */
 .qtabs .qt.on{color:var(--blue);font-weight:650;border-bottom-color:var(--blue)}
 /* 行情卡右上角：盘中 / 已收盘 / 未开盘 / 休市 + 日期 */
-.qstat{margin-left:auto;flex:0 0 auto;font-size:9.5px;color:var(--text3);
+.qstat{flex:0 0 auto;font-size:9.5px;color:var(--text3);
   white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:-.1px}
 .qstat.live{color:#B7791F;font-weight:650}      /* 盘中：琥珀 */
 .qstat.closed{color:#2F6FED;font-weight:650}   /* 已收盘：蓝 */
 .qstat.pre{color:#2AAE55;font-weight:650}      /* 未开盘：绿 */
 .qstat.rest{color:var(--text3)}                /* 休市：灰 */
+/* 周期条右侧两行：上一交易日涨跌在上，行情日期/状态在下。 */
+.qright{margin-left:auto;flex:0 0 auto;display:flex;flex-direction:column;
+  align-items:flex-end;gap:1px;line-height:1.25}
+.qyest{flex:0 0 auto;font-size:9.5px;color:var(--text3);white-space:nowrap;
+  font-variant-numeric:tabular-nums;letter-spacing:-.1px;background:none;padding:0;border-radius:0}
+.qyest.up{color:var(--up);font-weight:650}
+.qyest.down{color:var(--down);font-weight:650}
 /* 图例单独一行：橙短线=均价、灰虚线=昨收线，后面跟当前数值。
    字号比 tab 小一档、颜色压淡，别和「分时 / 日K」抢注意力 */
 .qlegs{display:none;align-items:center;gap:12px;padding:0 6px 5px}
