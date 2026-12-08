@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.309";
-  const APP_BUILD = "2.10.309";
+  const APP_VER = "v2.10.310";
+  const APP_BUILD = "2.10.310";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -2348,6 +2348,73 @@
     return result;
   }
 
+  /* ---------- 东方财富妙想 API（2026-12-09） ----------
+     官方接口 mkapi2.dfcfs.com/finskillshub/api/claw/query，CORS 已放行（实测会精确回显本站域名）。
+     认证走 header apikey —— **Key 由用户自己在设置页填**，代码里永远不出现。
+     它是「自然语言查询」不是标准 REST，返回是表格结构（table + nameMap），要按中文名反查字段。
+     大批量历史不要用它（官方注明「3 年每日」这类会返回过多），历史 K 线继续走本地缓存。 */
+  const MX_URL = "https://mkapi2.dfcfs.com/finskillshub/api/claw/query";
+
+  async function mxQuery(toolQuery, ms) {
+    const key = (S.prefs && S.prefs.mxKey) || "";
+    if (!key) return null;
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = setTimeout(() => { if (ctrl) try { ctrl.abort(); } catch (e) {} }, ms || 12000);
+    try {
+      const r = await fetch(MX_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "apikey": key },
+        body: JSON.stringify({ toolQuery: toolQuery }),
+        signal: ctrl ? ctrl.signal : undefined,
+        cache: "no-store"
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return j && j.data ? j.data : (j || null);
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /* 从妙想表格里抠数值：table 像 { f2: ["12.3"], headName: [...] }，nameMap 把 f2 翻成中文。
+     不同问句键名不一样，所以按中文名匹配，不写死编码。 */
+  function mxNumber(data, want) {
+    const list = (data && data.dataTableDTOList) || [];
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i] || {};
+      const t = it.table || {};
+      const nm = it.nameMap || {};
+      const keys = Object.keys(t);
+      for (let k = 0; k < keys.length; k++) {
+        if (String(nm[keys[k]] || keys[k]).indexOf(want) >= 0) {
+          const arr = t[keys[k]];
+          const v = Array.isArray(arr) ? arr[0] : arr;
+          const n = Number(String(v).replace(/[%,]/g, ""));
+          if (isFinite(n)) return n;
+        }
+      }
+    }
+    return null;
+  }
+
+  /* 用妙想查「上一交易日涨跌幅」。返回 {date, pct}，拿不到返回 null。
+     妙想是自然语言接口，问句要尽量明确；解析靠 mxNumber 按中文名反查。 */
+  async function mxPrevChange(q, day) {
+    if (!(S.prefs && S.prefs.mxKey)) return null;
+    /* 妙想要「人话名称」才认得出标的，从自选/相关资产里取 label */
+    const list = (S.watch || []).concat(S.holdIndex || [], S.holdFunds || []);
+    const hit = list.find((x) => x && x.q === q);
+    const 名 = (hit && hit.label) || "";
+    if (!名) return null;
+    const data = await mxQuery(名 + " 最近5个交易日的日涨跌幅和收盘价", 12000);
+    if (!data) return null;
+    const pct = mxNumber(data, "涨跌");
+    if (pct == null) return null;
+    return { date: day, pct: Math.abs(pct) > 100 ? pct / 100 : pct };
+  }
+
   async function fetchYest() {
     const q = S.qCode;
     if (!q || S.page !== "quote") return;
@@ -2367,8 +2434,19 @@
       state.status = "ready";
     } catch (e) {
       if (!current()) return;
-      state.status = "error";
-      state.error = e && e.message ? e.message : "暂未取得上一交易日行情";
+      /* 东财和腾讯都拿不到时，最后问一次妙想（官方接口，不受免费接口限流影响）。
+         只在用户填了 Key 时才走，没填就保持原来的报错。 */
+      let got = null;
+      try { got = await mxPrevChange(q, day); } catch (e2) { got = null; }
+      if (!current()) return;
+      if (got) {
+        state.result = got;
+        state.status = "ready";
+        state.error = "";
+      } else {
+        state.status = "error";
+        state.error = e && e.message ? e.message : "暂未取得上一交易日行情";
+      }
     } finally {
       if (current()) { state.at = Date.now(); fillYest(); }
     }
@@ -9966,6 +10044,9 @@
 
       /* 「数据」整组从「我的」页搬进来：低频但偶尔要翻，收进设置更像话 */
       '<div class="sec-title">数据</div><div class="card">' +
+      '<div class="kv" id="setMxKey" style="cursor:pointer"><span class="k">行情数据源</span>' +
+      '<span class="v" id="setMxKeyV" style="color:' + (S.prefs && S.prefs.mxKey ? "var(--blue);font-weight:600" : "var(--text3)") + '">' +
+        (S.prefs && S.prefs.mxKey ? "已配置 ›" : "未配置 ›") + '</span></div>' +
       '<div class="kv" id="setLedger" style="cursor:pointer"><span class="k">流水对账</span>' +
       '<span class="v" style="color:var(--text3)">›</span></div>' +
       '<div class="kv" id="setShare" style="cursor:pointer"><span class="k">份额核对</span>' +
@@ -10007,6 +10088,41 @@
     $("setHelp").onclick = () => { S.page = "help"; S.detailCode = null; render(); };
     if ($("setLedger")) $("setLedger").onclick = openLedgerCheck;
     $("setShare").onclick = () => { S.page = "sharecheck"; S.shareCheckInput = ""; render(); };
+    /* 行情数据源：填了东财妙想的 API Key 之后，昨日涨跌在东财拿不到时会走妙想。
+       Key 只存在你自己的配置里，不进代码、不进公开仓库。 */
+    if ($("setMxKey")) $("setMxKey").onclick = () => {
+      const cur = (S.prefs && S.prefs.mxKey) || "";
+      openSheet(
+        '<div class="sheet-h">行情数据源</div>' +
+        '<div class="field"><label>东方财富妙想 API Key</label>' +
+        '<input id="mxKeyInp" type="text" autocomplete="off" spellcheck="false" ' +
+          'placeholder="粘贴 API Key" value="' + esc(cur) + '"></div>' +
+        '<div class="mini-note" style="margin:-6px 0 12px">' +
+          '在 ai.eastmoney.com/skills 领取。填了之后，东财免费接口取不到时，昨日涨跌会改问妙想官方接口。' +
+          'Key 只存在你自己的账号配置里，不进代码。</div>' +
+        '<button class="btn btn-primary btn-block" id="mxKeySave">保存</button>' +
+        (cur ? '<button class="btn btn-block" id="mxKeyClear" style="margin-top:8px;color:var(--text3)">清除</button>' : '')
+      );
+      $("mxKeySave").onclick = async () => {
+        const v = String($("mxKeyInp").value || "").trim();
+        const next = Object.assign({}, S.prefs || {});
+        if (v) next.mxKey = v; else delete next.mxKey;
+        try { await savePrefs(next); } catch (e) {}
+        closeSheet();
+        S.qYest = null;                 /* 换了数据源，昨日那个结果作废重取 */
+        flash(v ? "数据源已配置" : "已清除数据源");
+        render();
+      };
+      if ($("mxKeyClear")) $("mxKeyClear").onclick = async () => {
+        const next = Object.assign({}, S.prefs || {});
+        delete next.mxKey;
+        try { await savePrefs(next); } catch (e) {}
+        closeSheet();
+        S.qYest = null;
+        flash("已清除数据源");
+        render();
+      };
+    };
     $("setRebuild").onclick = rebuildPnlNow;
     $("setVer").onclick = () => checkUpdate(false);
     if ($("setForce")) $("setForce").onclick = () => forceUpdate();
