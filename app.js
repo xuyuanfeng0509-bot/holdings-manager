@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.306";
-  const APP_BUILD = "2.10.306";
+  const APP_VER = "v2.10.309";
+  const APP_BUILD = "2.10.309";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -481,6 +481,10 @@
 
     /* 历史净值已在上面并发读起来了，这里不再重复发起 */
     syncStopPeak();                  // 止盈峰值：跌破线的清零、创新高的抬上来
+
+    /* 本地三项（头像/昵称/分红日志）从云端补一次 —— 换了设备、清了缓存才有东西可补。
+       异步跑，不挡首屏；只在本地为空时填，不会冲掉本机已有值。 */
+    pullLocal().catch(() => {});
   }
 
 
@@ -1682,8 +1686,7 @@
     const url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=" + secid +
       "&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=" +
       (ndays || 1) + "&_=" + Date.now();
-    const r = await fetch(url, { cache: "no-store" });
-    const j = await r.json();
+    const j = await quoteHistoryJson(url, true);
     const d = j && j.data;
     /* fields1 少给一个都会让东财回空 —— 别为了省字节删字段 */
     if (!d || !d.trends || d.trends.length < 2) return null;
@@ -1790,8 +1793,10 @@
     return null;
   }
 
-  /* 五日图：东财一次给连续 5 个交易日的分时。腾讯那两个接口只有当天，所以固定走东财 */
+  /* 五日优先腾讯 day/query，东财分时保留后备，与日K接口的故障隔离。 */
   async function loadTrend5(q) {
+    const tx = await loadTrend5Tx(q).catch(() => null);
+    if (tx) return tx;
     const cands = klineCandidates(q) || [];
     const hit = (S.emCache || {})[q];
     const order = hit ? [hit].concat(cands.filter((x) => x !== hit)) : cands;
@@ -1802,8 +1807,7 @@
     return null;
   }
 
-  /* ---------- 日K ----------
-     统一问东财：腾讯那几个 kline 接口对美股/港股的代码写法各不相同，两套映射不值当 */
+  /* ---------- 日/周/月K：腾讯分市场取数，东财及注明日期的历史缓存后备 ---------- */
   const HK_EM = { HSI: "100.HSI", HSTECH: "124.HSTECH", HSCEI: "100.HSCEI" };
   function klineCandidates(q) {
     if (q.indexOf("em:") === 0) return [q.slice(3)];
@@ -1825,8 +1829,7 @@
     const url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=" + secid +
       "&klt=" + (klt || 101) + "&fqt=1&lmt=" + (lmt || 120) + "&end=20500101" +
       "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&_=" + Date.now();
-    const r = await fetch(url, { cache: "no-store" });
-    const j = await r.json();
+    const j = await quoteHistoryJson(url, true);
     const d = j && j.data;
     if (!d || !d.klines || !d.klines.length) return null;
     /* 每行：日期,开,收,高,低,成交量,成交额 */
@@ -1839,17 +1842,164 @@
              dp: isFinite(Number(d.decimal)) ? Number(d.decimal) : 2, rows: rows };
   }
 
+  /* 行情历史多源：腾讯覆盖的标的优先使用腾讯，东财保留后备。
+     数据源的名称/周期/复权不能靠相似标的替换。 */
+  async function historyTxSymbol(q) {
+    const fixed = {
+      "em:100.SPX": "us.INX", "em:100.NDX100": "us.NDX", "em:100.DJIA": "us.DJI",
+      "em:100.HSI": "hkHSI", "em:100.HSCEI": "hkHSCEI", "em:124.HSTECH": "hkHSTECH"
+    };
+    let symbol = fixed[q] || q;
+    const cn = /^em:([01])\.(\d{6})$/.exec(q);
+    const hk = /^em:116\.(\d{5})$/.exec(q);
+    if (cn) symbol = (cn[1] === "1" ? "sh" : "sz") + cn[2];
+    if (hk) symbol = "hk" + hk[1];
+    if (/^em:|^jj/.test(symbol)) return null;
+    if (!/^(sh|sz|bj|hk|us)/i.test(symbol)) return null;
+    if (!/^us/i.test(symbol)) return symbol;
+    const ticker = symbol.slice(2).toUpperCase();
+    if (ticker[0] === "." || /\.(OQ|N|A|P|AM)$/i.test(ticker)) return "us" + ticker;
+    S.txHistorySymbols = S.txHistorySymbols || {};
+    if (S.txHistorySymbols[q]) return S.txHistorySymbols[q];
+    const list = await suggestSymbols(ticker).catch(() => []);
+    const hit = list.find((it) => String(it.mk).toLowerCase() === "us" &&
+      String(it.code).replace(/\.[^.]+$/, "").toUpperCase() === ticker);
+    if (!hit) return null; // 裸美股代码可能返回“上市首日+今天”两条伪完整记录
+    const result = "us" + String(hit.code).toUpperCase();
+    S.txHistorySymbols[q] = result;
+    return result;
+  }
+
+  function historyRows(rows) {
+    const dates = {};
+    (rows || []).forEach((r) => {
+      const d = String(r.d || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      if (![r.o, r.c, r.h, r.l].every((x) => x != null && Number(x) > 0 && isFinite(Number(x)))) return;
+      if (Number(r.h) < Math.max(Number(r.o), Number(r.c)) || Number(r.l) > Math.min(Number(r.o), Number(r.c))) return;
+      dates[d] = { d: d, o: Number(r.o), c: Number(r.c), h: Number(r.h), l: Number(r.l),
+                   v: Number(r.v) > 0 && isFinite(Number(r.v)) ? Number(r.v) : 0 };
+    });
+    return Object.keys(dates).sort().map((d) => dates[d]);
+  }
+
+  function parseTxKline(j, symbol, period, lmt) {
+    const node = j && j.data && j.data[symbol];
+    if (!node) return null;
+    const adjusted = node["qfq" + period];
+    const raw = Array.isArray(adjusted) && adjusted.length ? adjusted : node[period];
+    if (!Array.isArray(raw)) return null;
+    const rows = historyRows(raw.map((a) => ({ d: a[0], o: a[1], c: a[2], h: a[3], l: a[4], v: a[5] })));
+    if (!rows.length) return null;
+    const qt = node.qt && node.qt[symbol];
+    const decimals = String(raw[raw.length - 1][2]).split(".")[1];
+    return { name: (qt && qt[1]) || symbol, dp: Math.min(4, decimals ? decimals.length : 2),
+             rows: rows.slice(-(lmt || 180)), source: "tencent" };
+  }
+
+  async function fetchKlineTx(q, lmt, klt) {
+    const symbol = await historyTxSymbol(q);
+    if (!symbol) return null;
+    const period = { 101: "day", 102: "week", 103: "month" }[klt || 101];
+    if (!period) return null;
+    const route = /^us/.test(symbol) ? "usfqkline" : (/^hk/.test(symbol) ? "hkfqkline" : "fqkline");
+    const url = "https://web.ifzq.gtimg.cn/appstock/app/" + route + "/get?param=" +
+      encodeURIComponent(symbol + "," + period + ",,," + (lmt || 180) + ",qfq");
+    const j = await quoteHistoryJson(url, false);
+    return parseTxKline(j, symbol, period, lmt);
+  }
+
+  function parseTxFive(j, symbol) {
+    const node = j && j.data && j.data[symbol];
+    if (!node || !Array.isArray(node.data)) return null;
+    const days = node.data.filter((x) => /^\d{8}$/.test(String(x.date)) && Array.isArray(x.data))
+      .sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(-5);
+    const pts = [];
+    days.forEach((day) => {
+      const d = String(day.date), date = d.slice(0, 4) + "-" + d.slice(4, 6) + "-" + d.slice(6);
+      const byMinute = {};
+      day.data.forEach((line) => {
+        const a = String(line).trim().split(/\s+/);
+        if (/^\d{4}$/.test(a[0]) && Number(a[1]) > 0 && isFinite(Number(a[1]))) byMinute[a[0]] = a;
+      });
+      let prevV = 0, vAcc = 0, pvAcc = 0;
+      Object.keys(byMinute).sort().forEach((hm) => {
+        const a = byMinute[hm], p = Number(a[1]), cum = Math.max(0, Number(a[2]) || 0);
+        const v = Math.max(0, cum - prevV); prevV = cum;
+        const t = hm.slice(0, 2) + ":" + hm.slice(2);
+        const isIdx = /^(sh000|sz399)/i.test(symbol) || /^hk[A-Za-z]/i.test(symbol);
+        let avg = null;
+        if (isIdx) { vAcc += v; pvAcc += p * v; avg = vAcc ? pvAcc / vAcc : null; }
+        else if (cum > 0 && Number(a[3]) > 0) avg = Number(a[3]) / cum / (/^hk|^us/i.test(symbol) ? 1 : 100);
+        pts.push({ ts: date + " " + t, t: t, p: p, v: v, o: 0, avg: avg });
+      });
+    });
+    if (pts.length < 2) return null;
+    const qt = node.qt && node.qt[symbol];
+    return { name: (qt && qt[1]) || symbol, dp: /^hk\d/.test(symbol) ? 3 : 2,
+             preClose: Number(days[0].prec) > 0 ? Number(days[0].prec) : null,
+             pts: pts, date: pts[0].ts.slice(0, 10), source: "tencent" };
+  }
+
+  async function loadTrend5Tx(q) {
+    const symbol = await historyTxSymbol(q);
+    if (!symbol) return null;
+    const j = await quoteHistoryJson("https://web.ifzq.gtimg.cn/appstock/app/day/query?code=" +
+      encodeURIComponent(symbol), false);
+    return parseTxFive(j, symbol);
+  }
+
+  function aggregateHistory(rows, klt) {
+    const clean = historyRows(rows);
+    if (!klt || klt === 101) return clean;
+    const groups = {};
+    clean.forEach((r) => {
+      let key = r.d.slice(0, 7);
+      if (klt === 102) {
+        const d = new Date(r.d + "T00:00:00Z");
+        d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7);
+        key = d.toISOString().slice(0, 10);
+      }
+      const g = groups[key];
+      if (!g) groups[key] = Object.assign({}, r);
+      else { g.d = r.d; g.c = r.c; g.h = Math.max(g.h, r.h); g.l = Math.min(g.l, r.l); g.v += r.v; }
+    });
+    return Object.keys(groups).sort().map((key) => groups[key]);
+  }
+
+  async function cachedKline(q, lmt, klt) {
+    if (!/^em:2\.[A-Za-z0-9]+$/.test(q)) return null;
+    if (!S.historyPack) {
+      S.historyPack = quoteHistoryJson("data/market-history.json?v=" + APP_BUILD, false).catch(() => null);
+    }
+    const pack = await S.historyPack;
+    const data = pack && pack.symbols && pack.symbols[q];
+    if (!data) return null;
+    const rows = aggregateHistory(data.rows, klt).slice(-(lmt || 180));
+    if (!rows.length) return null;
+    return { name: data.name, dp: 2, rows: rows, source: "csindex-cache",
+             cached: true, asOf: rows[rows.length - 1].d };
+  }
+
   async function loadKline(q, lmt, klt) {
+    const tx = await fetchKlineTx(q, lmt, klt).catch(() => null);
+    if (tx) return tx;
     const cands = klineCandidates(q);
-    if (!cands.length) return null;
     const ck = q + "|" + (klt || 101);
     const hit = (S.klineCache || {})[ck];
     const order = hit ? [hit].concat(cands.filter((x) => x !== hit)) : cands;
-    for (let i = 0; i < order.length; i++) {
-      const k = await fetchKline(order[i], lmt, klt).catch(() => null);
-      if (k) { (S.klineCache = S.klineCache || {})[ck] = order[i]; return k; }
+    if (!(S.emKlineDownUntil > Date.now())) {
+      for (let i = 0; i < order.length; i++) {
+        try {
+          const k = await fetchKline(order[i], lmt, klt);
+          if (k) { (S.klineCache = S.klineCache || {})[ck] = order[i]; return k; }
+        } catch (e) {
+          S.emKlineDownUntil = Date.now() + 60000; // 接口断开，避免多图和周期切换反复空等
+          break;
+        }
+      }
     }
-    return null;
+    return cachedKline(q, lmt, klt);
   }
 
   /* 量能文字：几十亿的数字直接堆出来看不清，折成亿 / 万 */
@@ -3341,7 +3491,7 @@
        显示成 0 会让人以为是停牌或者成交为零 */
     const vt = (v) => (v == null || !(Number(v) > 0) ? "\u2014" : volTxt(v));
 
-    const mode = ["day", "week", "month"].indexOf(S.qMode) >= 0 ? S.qMode : "minute";
+    const mode = ["five", "day", "week", "month"].indexOf(S.qMode) >= 0 ? S.qMode : "minute";
     const c0 = calc(t, k);
 
     /* 小统计格：标签在上、值在下，两行三列贴着大价格排 */
@@ -3434,7 +3584,7 @@
       "</div>" +
       '<div class="card qcard">' +
         (isJj ? '<div class="qtabs"><span class="qright">' +
-          '<span class="qyest" id="qYest"></span><span class="qstat" id="qStat"></span>' +
+          '<span class="qstat" id="qStat"></span><span class="qyest" id="qYest"></span>' +
           '</span></div>' :
           '<div class="qtabs">' +
             '<span class="qt' + (mode === "minute" ? " on" : "") + '" data-m="minute">\u5206\u65f6</span>' +
@@ -3443,10 +3593,10 @@
             '<span class="qt' + (mode === "week" ? " on" : "") + '" data-m="week">\u5468K</span>' +
             '<span class="qt' + (mode === "month" ? " on" : "") + '" data-m="month">\u6708K</span>' +
             /* 右上角状态：盘中 / 已收盘 / 未开盘 / 休市，前面带日期 */
-            /* 右侧两行：昨日涨跌在上，日期与行情状态在下 */
+            /* 右侧两行：行情状态在上、昨日涨跌在下（2026-12-07 用户指定顺序） */
             '<span class="qright">' +
-              '<span class="qyest" id="qYest"></span>' +
               '<span class="qstat" id="qStat"></span>' +
+              '<span class="qyest" id="qYest"></span>' +
             '</span>' +
           "</div>" +
           /* 图例不能挤在 tab 那一行：5 档 tab + 两个带数值的图例，碰上 8 位数的指数
@@ -3531,7 +3681,7 @@
         else msg("\u8fd9\u6761\u6682\u65f6\u6ca1\u6709\u4e94\u65e5\u6570\u636e");
       } else {
         const kk = S.qKl[S.qMode];
-        if (kk && kk.rows && kk.rows.length) { showChart(); msg(""); drawTrend(kk, dp, S.qMode); }
+        if (kk && kk.rows && kk.rows.length) { showChart(); msg(kk.cached ? "历史缓存 · 截至 " + kk.asOf : ""); drawTrend(kk, dp, S.qMode); }
         else msg("\u8fd9\u6761\u6682\u65f6\u6ca1\u6709" + (KLAB[S.qMode] || "K\u7ebf") + "\u6570\u636e");
       }
     };
@@ -3539,23 +3689,32 @@
     document.querySelectorAll(".qtabs .qt").forEach((el) => {
       el.onclick = async () => {
         const m = el.dataset.m;
-        if (S.qMode === m) return;
+        if (el.dataset.loading === "1") return;
+        if (S.qMode === m && (m === "minute" || (m === "five" ? S.qFive : S.qKl[m]))) return;
         S.qMode = m;
         document.querySelectorAll(".qtabs .qt").forEach((x) => {
           x.classList.toggle("on", x.dataset.m === m);
         });
         if (m === "five" && !S.qFive) {
-          /* 五日固定走东财（腾讯那两个接口只有当天） */
+          /* 五日请求与 K 线请求分别取源。失败后可再次点击本周期重试。 */
           msg("\u52a0\u8f7d\u4e94\u65e5\u2026");
-          S.qFive = await loadTrend5(q).catch(() => null);
+          el.dataset.loading = "1";
+          const five = await loadTrend5(q).catch(() => null);
+          el.dataset.loading = "";
           if (S.qGen !== gen) return;
           if (S.page !== "quote" || S.qCode !== q) return;
+          S.qFive = five;
+          if (S.qMode !== m) return;
           msg("");
         } else if (m !== "minute" && m !== "five" && !S.qKl[m]) {
           msg("\u52a0\u8f7d" + KLAB[m] + "\u2026");
-          S.qKl[m] = await loadKline(q, KLMT[m], KLT[m]).catch(() => null);
+          el.dataset.loading = "1";
+          const series = await loadKline(q, KLMT[m], KLT[m]).catch(() => null);
+          el.dataset.loading = "";
           if (S.qGen !== gen) return;
           if (S.page !== "quote" || S.qCode !== q) return;
+          S.qKl[m] = series;
+          if (S.qMode !== m) return;
           msg("");
           updateHead(S.qTrend);
         }
@@ -3681,6 +3840,7 @@
     };
 
     if (S.qTrend) { showChart(); msg(""); paint(); }
+    else if (S.qMode === "five" && S.qFive) { showChart(); paint(); }
     else if (S.qMode !== "minute" && S.qKl[S.qMode]) { showChart(); paint(); }
     clearInterval(S.qTimer);
     /* 平时 3 秒刷一次；如果画的是上一个交易日（今日还没开盘），放慢到 30 秒 ——
@@ -3925,7 +4085,8 @@
             }
           } else {
             const k = await loadKline(it.q, MG_LMT[mode], MG_KLT[mode]);
-            if (k && k.rows && k.rows.length) html = mgK(k.rows);
+            if (k && k.rows && k.rows.length) html = mgK(k.rows) +
+              (k.cached ? '<span class="mg-stamp">历史缓存 · 截至 ' + esc(k.asOf) + '</span>' : "");
           }
         } catch (e) {}
         if (html) S.mCache[ck] = html;
@@ -11812,6 +11973,81 @@
     const el = $("topMeName");
     if (el) el.textContent = nickName();
   }
+  /* ---------- 本地三项上云（2026-12-09） ----------
+     头像 / 昵称 / 分红日志原本只存这台设备，换手机、重装、清缓存全丢。
+     现在同步到 app_state 的 local:* 键 —— 不进日常读取（那只读 main/fundstate/notices），
+     所以不会拖慢每次进 App 的配置加载。
+     ⚠️ 头像超过 100KB（多半是 GIF 动画）不上云：base64 后体积翻倍，存进 jsonb 不划算。
+        这种头像仍然只用本机，换设备会丢，测试时要注意区分。 */
+  const LOCAL_KEYS = ["local:nick", "local:avatar", "local:divLog"];
+  const AV_CLOUD_MAX = 100 * 1024;
+
+  async function localSnapshot() {
+    const out = {};
+    try { out["local:nick"] = localStorage.getItem(NICK_KEY) || ""; } catch (e) {}
+    try { out["local:divLog"] = localStorage.getItem("fund.divLog") || ""; } catch (e) {}
+    try {
+      let da = "";
+      const blob = await idbGet(AVATAR_KEY);
+      if (blob && blob.size) {
+        /* 太大就不传，但要把「本机有头像」这件事记下来，避免下拉时被空值盖掉 */
+        da = blob.size <= AV_CLOUD_MAX ? await blobToDataUrl(blob) : "__local_only__";
+      }
+      out["local:avatar"] = da;
+    } catch (e) {}
+    return out;
+  }
+
+  /* 把本地项推上去。失败不提示、不影响本地使用 —— 这只是备份，不是主路。 */
+  async function pushLocal() {
+    try {
+      const snap = await localSnapshot();
+      const rows = LOCAL_KEYS
+        .filter((k) => snap[k] != null && snap[k] !== "__local_only__")
+        .map((k) => ({ key: k, value: JSON.stringify(snap[k]) }));
+      if (rows.length) await Cloud.upsert("app_state", rows, "owner_id,key");
+    } catch (e) {}
+  }
+
+  /* 启动时把云端的本地项拉回来。**只填本地为空的**，绝不覆盖本机已有值 ——
+     否则一台旧设备上云后，会把新设备刚改的昵称冲回去。 */
+  async function pullLocal() {
+    let rows = null;
+    try { rows = await Cloud.select("app_state", (q) => q.in("key", LOCAL_KEYS)); } catch (e) { return; }
+    if (!Array.isArray(rows) || !rows.length) return;
+    const map = {};
+    const 解 = (v) => {
+      if (v == null) return "";
+      if (typeof v === "string") {
+        try { const p = JSON.parse(v); return typeof p === "string" ? p : v; } catch (e) { return v; }
+      }
+      return String(v);
+    };
+    rows.forEach((r) => { if (r && r.key) map[r.key] = 解(r.value); });
+
+    let 变 = false;
+    try {
+      if (!localStorage.getItem(NICK_KEY) && map["local:nick"]) {
+        localStorage.setItem(NICK_KEY, map["local:nick"]); 变 = true;
+      }
+    } catch (e) {}
+    try {
+      if (!localStorage.getItem("fund.divLog") && map["local:divLog"]) {
+        localStorage.setItem("fund.divLog", map["local:divLog"]);
+      }
+    } catch (e) {}
+    try {
+      const has = await idbGet(AVATAR_KEY);
+      const old = (() => { try { return localStorage.getItem(AVATAR_KEY); } catch (e) { return ""; } })();
+      if (!has && !old && map["local:avatar"]) {
+        await idbSet(AVATAR_KEY, dataUrlToBlob(map["local:avatar"]));
+        try { localStorage.setItem(AVATAR_KEY, map["local:avatar"]); } catch (e) {}
+        变 = true;
+      }
+    } catch (e) {}
+    if (变) { try { await bootAvatar(); paintAvatar(); paintName(); } catch (e) {} }
+  }
+
   async function saveAvatarBlob(blob) {
     try {
       await idbSet(AVATAR_KEY, blob);
@@ -11825,6 +12061,7 @@
     const pv = $("avPrev");
     if (pv) pv.innerHTML = '<img src="' + AV_URL + '" alt="">';
     flash("头像已更新");
+    pushLocal();          /* 顺手上云，换设备能带回来 */
   }
   /* 静态图：居中裁正方形 → 240×240 → JPEG（先铺白底，PNG 的透明区不会变黑） */
   function shrinkAvatar(url, cb) {
@@ -11874,11 +12111,13 @@
         else localStorage.removeItem(NICK_KEY);
       } catch (e) { flash("保存失败，换个短一点的"); return; }
       paintName();
+      pushLocal();        /* 昵称也上云 */
       closeSheet();
       flash(v ? "昵称已更新" : "已恢复手机号");
     };
     $("avReset").onclick = async () => {
       try { localStorage.removeItem(AVATAR_KEY); localStorage.removeItem(NICK_KEY); } catch (e) {}
+      try { await idbDel(AVATAR_KEY); } catch (e) {}
       try { await idbDel(AVATAR_KEY); } catch (e) {}
       dropAvUrl();
       paintAvatar();
