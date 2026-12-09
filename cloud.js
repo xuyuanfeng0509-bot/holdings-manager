@@ -228,6 +228,17 @@
       const data = unwrap(await q.select());
       return data || [];
     },
+    /* 比对刚读到的值，并在同一条 UPDATE 中写入。未命中时调用方应重读。 */
+    async updateIf(table, id, patch, expected) {
+      await ensureToken();
+      let query = cloud.database.from(table).update(patch).eq("id", id);
+      for (const key of Object.keys(expected)) {
+        const value = expected[key];
+        query = value == null ? query.is(key, null) : query.eq(key, value);
+      }
+      const rows = unwrap(await query.select());
+      return rows && rows.length ? rows[0] : null;
+    },
     async upsert(table, rows, onConflict) {
       await ensureToken();
       let q = cloud.database.from(table).upsert(rows, onConflict ? { onConflict } : undefined);

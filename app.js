@@ -166,8 +166,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.333";
-  const APP_BUILD = "2.10.333";
+  const APP_VER = "v2.10.334";
+  const APP_BUILD = "2.10.334";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -828,6 +828,59 @@
   }
 
   /* ---------- 净值抓取（东方财富，无需登录） ---------- */
+  const fundDayFormat = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit"
+  });
+  function fundNavDate(value) {
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const utc = new Date(value + "T00:00:00Z");
+      return isFinite(utc.getTime()) && utc.toISOString().slice(0, 10) === value ? value : "";
+    }
+    if (typeof value !== "number" || !isFinite(value) || value <= 0) return "";
+    const date = new Date(value);
+    if (!isFinite(date.getTime())) return "";
+    const parts = fundDayFormat.formatToParts(date);
+    const part = (name) => parts.find((p) => p.type === name).value;
+    return part("year") + "-" + part("month") + "-" + part("day");
+  }
+
+  function fundPointDate(point) {
+    return point.day || fundNavDate(point.t);
+  }
+
+  function fundNavNumber(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+  }
+
+  function fundNavPoint(raw) {
+    if (!raw) return null;
+    const point = Array.isArray(raw) ? { t: raw[0], nav: raw[1], pct: raw[2] } : raw;
+    const nav = fundNavNumber(point.nav);
+    const day = fundNavDate(point.day || point.t);
+    if (!day || !(nav > 0)) return null;
+    return { t: Date.parse(day + "T00:00:00+08:00"), day: day, nav: nav, pct: fundNavNumber(point.pct),
+             acc: fundNavNumber(point.acc), spread: fundNavNumber(point.spread) };
+  }
+
+  /* 保留日期并集，同日优先用后传入的有效值。 */
+  function mergeFundNav(older, newer) {
+    const days = new Map();
+    (older || []).concat(newer || []).forEach((raw) => {
+      const p = fundNavPoint(raw);
+      if (!p) return;
+      const old = days.get(p.day);
+      if (old && old.nav === p.nav) {
+        if (p.pct == null) p.pct = old.pct;
+        if (p.acc == null) p.acc = old.acc;
+        if (p.spread == null) p.spread = old.spread;
+      }
+      days.set(p.day, p);
+    });
+    return Array.from(days.values()).sort((a, b) => a.t - b.t);
+  }
+
   let scriptSeq = 0;
   function loadFundData(code) {
     return new Promise((resolve, reject) => {
@@ -846,14 +899,15 @@
           for (let i = 0; i < acArr.length; i++) {
             const pair = acArr[i];
             if (Array.isArray(pair) && pair.length >= 2 && pair[1] != null) {
-              acmap[localDate(new Date(pair[0]))] = Number(pair[1]);
+              const day = fundNavDate(pair[0]);
+              if (day) acmap[day] = fundNavNumber(pair[1]);
             }
           }
           const pts = trend.map((p) => {
-            const ds = localDate(new Date(p.x));
+            const ds = fundNavDate(p.x);
             const acc = acmap[ds];
             return {
-              t: p.x,
+              day: ds,
               nav: p.y,
               pct: p.equityReturn,
               acc: acc == null ? null : acc,
@@ -862,7 +916,7 @@
             };
           });
           cleanup();
-          resolve(pts);
+          resolve(mergeFundNav([], pts));
         } catch (e) { cleanup(); reject(e); }
       };
       el.onerror = () => { cleanup(); reject(new Error("加载失败")); };
@@ -870,9 +924,7 @@
     });
   }
 
-  /* 备用净值源（腾讯行情）：只给「最新一天」的单位净值 / 累计净值 / 当日涨跌 / 净值日。
-     不同平台发净值的时间不一样，主源还没更新时靠它补上；主源整个拉不到时，
-     至少也能把持仓的市值更新对（历史序列不动，免得把曲线清空）。 */
+  /* 备用净值源（腾讯行情）：只给最新一天，刷新时按真实日期补进已有历史。 */
   function loadFundQuote(code) {
     return new Promise((resolve, reject) => {
       const id = "qt_" + (++scriptSeq);
@@ -893,11 +945,11 @@
           if (!raw) throw new Error("无此基金");
           // 代码~名称~..~..~~单位净值~累计净值~日涨幅%~净值日~
           const f = String(raw).split("~");
-          const nav = Number(f[5]), acc = Number(f[6]), pct = Number(f[7]);
-          const date = String(f[8] || "").slice(0, 10);
-          if (!(nav > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("数据不完整");
+          const nav = fundNavNumber(f[5]), acc = fundNavNumber(f[6]), pct = fundNavNumber(f[7]);
+          const date = fundNavDate(String(f[8] || "").slice(0, 10));
+          if (!(nav > 0) || !date) throw new Error("数据不完整");
           cleanup();
-          resolve({ nav: nav, acc: acc > 0 ? acc : null, pct: isFinite(pct) ? pct : null, date: date });
+          resolve({ nav: nav, acc: acc > 0 ? acc : null, pct: pct, date: date });
         } catch (e) { cleanup(); reject(e); }
       };
       el.onerror = () => { cleanup(); reject(new Error("加载失败")); };
@@ -2530,7 +2582,7 @@
       const target = quotePreviousChange(days, before);
       if (!target) throw new Error("暂未取得上一交易日日期");
       const pts = await loadFundData(q.slice(2));
-      const row = pts.find((p) => quoteMarketDay(q, new Date(p.t)) === target.date);
+      const row = pts.find((p) => fundPointDate(p) === target.date);
       if (!row || row.pct == null || String(row.pct).trim() === "" || !isFinite(Number(row.pct))) {
         throw new Error(target.date + " 净值尚未更新");
       }
@@ -4758,7 +4810,7 @@
       if (a.spread == null || b.spread == null) continue;
       const delta = +(b.spread - a.spread).toFixed(4);
       if (delta < 0.0005) continue;                 // 半分钱以下忽略
-      const exDate = localDate(new Date(b.t));
+      const exDate = fundPointDate(b);
       if (buyFrom && exDate < buyFrom) continue;    // 建仓前的不算自己的
       const days = (t0 - Date.parse(exDate)) / 86400000;
       if (!(days >= 0 && days <= 60)) continue;     // 只提示近 60 天
@@ -4851,10 +4903,9 @@
   let navHistReady = Promise.resolve();     // 后台加载的句柄，真用到时再 await
 
   function putNavSeries(code, arr) {
-    if (!arr || !arr.length) return false;
-    S.navHist[code] = arr.map((a) => (Array.isArray(a)
-      ? { t: a[0], nav: a[1], pct: a[2] }
-      : { t: a.t, nav: a.nav, pct: a.pct, acc: a.acc, spread: a.spread }));
+    const persisted = mergeFundNav([], arr);
+    if (!persisted.length) return false;
+    S.navHist[code] = mergeFundNav(S.navHist[code], persisted);
     return true;
   }
 
@@ -4885,36 +4936,87 @@
       const rows = (await Cloud.select("app_state", (q) => q.eq("key", "navhist"))) || [];
       const row = rows[0];
       if (!row || !row.value || typeof row.value !== "object") return 0;
-      let n = 0;
-      Object.keys(row.value).forEach((code) => {
-        if (putNavSeries(code, row.value[code])) n++;
-      });
-      if (n && (await writeNavHistRows()) > 0) {
+      let n = 0, saved = 0;
+      const codes = Object.keys(row.value);
+      for (const code of codes) {
+        const points = mergeFundNav([], row.value[code]);
+        if (!points.length) continue;
+        S.navHist[code] = mergeFundNav(points, S.navHist[code]);
+        n++;
+        try { await saveNavSeries(code, points, true); saved++; } catch (e) {}
+      }
+      if (saved && saved === codes.length) {
         try { await Cloud.remove("app_state", row.id); } catch (e) {}
       }
       return n;
     } catch (e) { return 0; }
   }
 
-  /* 把内存里的历史净值写回云端（一只一行）。分块写，单块 6 只约 200KB，
-     避免一次请求太大被拒；某块失败只影响那几只。 */
-  async function writeNavHistRows() {
-    const rows = [];
-    Object.keys(S.navHist || {}).forEach((code) => {
-      const arr = S.navHist[code] || [];
-      if (arr.length) rows.push({ key: NAV_KEY(code), value: arr.map((p) => [p.t, p.nav, p.pct]) });
-    });
-    if (!rows.length) return 0;
-    let ok = 0;
-    for (let i = 0; i < rows.length; i += 6) {
-      const chunk = rows.slice(i, i + 6);
-      try { await Cloud.upsert("app_state", chunk, "owner_id,key"); ok += chunk.length; } catch (e) {}
-    }
-    return ok;
+  async function readNavRow(code) {
+    const rows = await Cloud.select("app_state", (q) => q.eq("key", NAV_KEY(code)).limit(1));
+    return (rows || [])[0] || null;
   }
 
-  async function saveNavHistCloud() {
-    try { await writeNavHistRows(); } catch (e) {}
+  function nextNavWriteTime(previous) {
+    const time = Date.parse(previous || "");
+    return new Date(Math.max(Date.now(), isFinite(time) ? time + 1 : 0)).toISOString();
+  }
+
+  /* 一只基金只写自己的行。两端同写时，条件不匹配的一端重读并合并，再试。 */
+  async function saveNavSeries(code, points, keepStored) {
+    const incoming = mergeFundNav([], points);
+    if (!incoming.length) throw new Error("没有有效净值");
+    let row = await readNavRow(code);
+    for (let retry = 0; retry < 3; retry++) {
+      const stored = mergeFundNav([], row && Array.isArray(row.value) ? row.value : []);
+      const older = stored.length > 0 && stored[stored.length - 1].day > incoming[incoming.length - 1].day;
+      const merged = keepStored || older || retry ? mergeFundNav(incoming, stored) : mergeFundNav(stored, incoming);
+      const value = merged.map((p) => [p.t, p.nav, p.pct]);
+      if (row && JSON.stringify(row.value) === JSON.stringify(value)) return merged;
+      const patch = { value: value, updated_at: nextNavWriteTime(row && row.updated_at) };
+      if (row) {
+        const saved = await Cloud.updateIf("app_state", row.id, patch, { updated_at: row.updated_at });
+        if (saved) return merged;
+      } else {
+        try {
+          const inserted = await Cloud.insert("app_state", [Object.assign({ key: NAV_KEY(code) }, patch)]);
+          if (inserted && inserted.length) return merged;
+        } catch (e) {
+          row = await readNavRow(code);
+          if (!row) throw e;
+          continue;
+        }
+      }
+      row = await readNavRow(code);
+    }
+    throw new Error("净值历史正在同步，请稍后重试");
+  }
+
+  async function readNavHolding(id) {
+    const rows = await Cloud.select("holdings", (q) => q.eq("id", id).limit(1));
+    if (!rows || !rows.length) throw new Error("未找到要更新的持仓");
+    return rows[0];
+  }
+
+  async function storeHoldingNav(h, current, point) {
+    let next = point;
+    for (let retry = 0; retry < 3; retry++) {
+      const oldDay = fundNavDate(String(current.nav_date || "").slice(0, 10));
+      if (next.day < oldDay || (next.day === oldDay && next.nav === fundNavNumber(current.nav))) return current;
+      const patch = { nav: next.nav, nav_date: next.day, updated_at: nextNavWriteTime(current.updated_at) };
+      const saved = await Cloud.updateIf("holdings", h.id, patch, {
+        nav: current.nav, nav_date: current.nav_date, updated_at: current.updated_at
+      });
+      if (saved) return saved;
+      current = await readNavHolding(h.id);
+      /* 同日并发更正，以已保存的最新历史为准。没有历史时保留数据库当前值。 */
+      const row = await readNavRow(h.code);
+      const points = mergeFundNav([], row && Array.isArray(row.value) ? row.value : []);
+      if (!points.length) return current;
+      S.navHist[h.code] = mergeFundNav(S.navHist[h.code], points);
+      next = points[points.length - 1];
+    }
+    throw new Error("持仓净值正在同步，请稍后重试");
   }
 
   /* 后台把全部历史净值读进来（启动时调一次，不阻塞首屏）。
@@ -4941,7 +5043,11 @@
     if ((S.navHist[code] || []).length) return S.navHist[code];
     try {
       const pts = await loadFundData(code);
-      if (pts && pts.length) { S.navHist[code] = pts; saveNavHistCloud(); }
+      if (pts && pts.length) {
+        S.navHist[code] = mergeFundNav(S.navHist[code], pts);
+        const stored = await saveNavSeries(code, pts, true);
+        S.navHist[code] = mergeFundNav(S.navHist[code], stored);
+      }
     } catch (e) {}
     return S.navHist[code] || [];
   }
@@ -4960,9 +5066,6 @@
     openedSyncing = true;
     try {
       await refreshNav("silent");
-      await syncPnl(false);
-      try { localStorage.setItem("fund.pnlVer", String(PNL_VER)); } catch (e) {}
-      render();
     } catch (e) {
       /* 静默：不打断看盘。失败时右上角那行「更新失败 · 点此重试」会亮 */
     } finally {
@@ -4995,131 +5098,142 @@
     /* 兜底：正常路径会在结尾自己收起；万一中间抛了没被接住的异常，
        这里 2 分钟后强制收起，避免那一小块永远挂着「更新中」。 */
     const navGuard = setTimeout(() => navStat(false), 120000);
-    let ok = 0, fail = 0, fromB = 0;   // fromB：这次用了备用源（腾讯）的只数
+    let ok = 0, fail = 0, fromB = 0, stale = 0;
     const raised = [];      // 本次刷新里创出历史新高的基金
-    const pctMap = {};      // 只含有新净值的基金，用于记当天盈亏
     const allPct = {};      // 全部最新涨跌，用于页面展示
     const divFound = [];
-    for (let i = 0; i < list.length; i++) {
-      const h = list[i];
-      /* 两行：上面是进度，下面是完整基金名 —— 原来挤一行会被从中间折断（「…东方臻选纯 / 债债券」） */
-      if (opts !== "silent") flash("更新净值 " + (i + 1) + "/" + list.length + "\n" + h.name, 4000);
-      try {
-        /* 主源：天天基金 pingzhongdata，给全量历史（画图、重算每日盈亏都靠它） */
-        let pts = [];
-        try { pts = await loadFundData(h.code); } catch (e) { pts = []; }
-        /* 备源：腾讯行情，只给最新一天。两家发净值的时间不一样，谁新就用谁 */
-        let quote = null;
-        try { quote = await loadFundQuote(h.code); } catch (e) {}
-        if (!pts.length && !quote) { fail++; continue; }
-
-        let lastNav, d, lastPct;
-        if (pts.length) {
-          const lastD = localDate(new Date(pts[pts.length - 1].t));
-          if (quote && quote.date > lastD) {
-            pts.push({
-              t: Date.parse(quote.date + "T00:00:00"),
-              nav: quote.nav, pct: quote.pct, acc: quote.acc,
-              spread: quote.acc != null ? +(quote.acc - quote.nav).toFixed(4) : null
-            });
-            fromB++;
-          }
-          S.navHist[h.code] = pts;
-          try { divFound.push.apply(divFound, detectDividends(h, pts)); } catch (e) {}
-          const last = pts[pts.length - 1];
-          lastNav = last.nav; d = localDate(new Date(last.t)); lastPct = last.pct;
-        } else {
-          /* 历史整段拉不到：只更新最新净值，别用一两个点覆盖掉已有曲线 */
-          lastNav = quote.nav; d = quote.date; lastPct = quote.pct;
-          fromB++;
-        }
-
-        const prevNavDate = h.nav_date ? localDate(new Date(h.nav_date)) : "";
-        const isNew = prevNavDate !== d;   // 净值日变了才算今天的新数据
-        if (lastPct != null) {
-          allPct[h.code] = Number(lastPct);
-          if (isNew) pctMap[h.code] = Number(lastPct);              // 否则同样的涨跌会被重复记账
-        }
-        if (String(h.nav) !== String(lastNav) || isNew) {
-          await Cloud.update("holdings", { nav: lastNav, nav_date: d, updated_at: new Date().toISOString() }, h.id);
-          h.nav = lastNav; h.nav_date = d;
-        }
-        /* 两个「最高收益率」一起维护：
-           · high_rate 建仓以来的历史最高（只升不降），加仓回撤靠它；
-           · stop_peak 只在这只基金站上止盈线期间记录，跌回线下就清零 ——
-             止盈要的是「这一轮盈利期从高点回落多少」，不能拿两年前的高点来比。 */
+    try {
+      await navHistReady;
+      for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        /* 两行：上面是进度，下面是完整基金名 —— 原来挤一行会被从中间折断（「…东方臻选纯 / 债债券」） */
+        if (opts !== "silent") flash("更新净值 " + (i + 1) + "/" + list.length + "\n" + h.name, 4000);
         try {
-          const sh = Number(h.shares) || 0, cs = Number(h.cost) || 0;
-          if (sh > 0 && cs > 0) {
-            const rNow = (sh * Number(h.nav) - cs) / cs;
-            /* 只比「最新一天」会把中间的峰值漏掉：上次刷新之后如果隔了几天，
-               其中某天可能更高（实测某只纳指基金在 10-09 到过 +1.40%，那天没开 App，
-               之后就一直记成 0）。这里把上次净值日之后的每一天都算一遍，取最大。
-               份额/成本用当前值近似 —— 只用来找峰值，够用。 */
-            let rPeak = rNow;
-            const fbd = h.first_buy_date ? localDate(new Date(h.first_buy_date)) : "";
-            const stopAt = prevNavDate || fbd;
-            if (pts.length && stopAt) {
-              for (let k = pts.length - 1; k >= 0 && k >= pts.length - 60; k--) {
-                const day = localDate(new Date(pts[k].t));
-                if (day <= stopAt) break;
-                if (fbd && day < fbd) break;
-                const r = (sh * Number(pts[k].nav) - cs) / cs;
-                if (r > rPeak) rPeak = r;
+          /* 主源：天天基金 pingzhongdata，给全量历史（画图、重算每日盈亏都靠它） */
+          let pts = [];
+          try { pts = await loadFundData(h.code); } catch (e) { pts = []; }
+          /* 备源：腾讯行情，只给最新一天。两家发净值的时间不一样，谁新就用谁 */
+          let quote = null;
+          try { quote = await loadFundQuote(h.code); } catch (e) {}
+          pts = mergeFundNav([], pts);
+          const backup = quote && fundNavPoint({ day: quote.date, nav: quote.nav, pct: quote.pct,
+            acc: quote.acc, spread: quote.acc != null ? +(quote.acc - quote.nav).toFixed(4) : null });
+          const usedBackup = backup && (!pts.length || backup.day > pts[pts.length - 1].day);
+          if (usedBackup) pts.push(backup);
+          if (!pts.length) { fail++; continue; }
+
+          const current = await readNavHolding(h.id);
+          const prevNavDate = fundNavDate(String(current.nav_date || "").slice(0, 10));
+          Object.assign(h, { nav: current.nav, nav_date: current.nav_date, updated_at: current.updated_at });
+          const candidate = pts[pts.length - 1];
+          const cached = S.navHist[h.code] || [];
+          if (candidate.day < prevNavDate || (cached.length && candidate.day < fundPointDate(cached[cached.length - 1]))) {
+            stale++; continue;
+          }
+
+          /* 先保留已入库的历史，再按数据库当前持仓写入最近净值。 */
+          const history = await saveNavSeries(h.code, pts);
+          S.navHist[h.code] = mergeFundNav(cached, history);
+          const latest = history[history.length - 1];
+          const saved = await storeHoldingNav(h, current, latest);
+          Object.assign(h, { nav: saved.nav, nav_date: saved.nav_date, updated_at: saved.updated_at });
+          const accepted = (S.navHist[h.code] || []).slice(-1)[0];
+          if (!accepted || accepted.day !== String(saved.nav_date || "").slice(0, 10) || accepted.nav !== fundNavNumber(saved.nav)) {
+            stale++; continue;
+          }
+          if (accepted.pct != null) allPct[h.code] = accepted.pct;
+          if (usedBackup && candidate.day === accepted.day && candidate.nav === accepted.nav) fromB++;
+          if (candidate.day === accepted.day && candidate.nav === accepted.nav) {
+            try { divFound.push.apply(divFound, detectDividends(h, pts)); } catch (e) {}
+          }
+          pts = S.navHist[h.code];
+          /* 两个「最高收益率」一起维护：
+             · high_rate 建仓以来的历史最高（只升不降），加仓回撤靠它；
+             · stop_peak 只在这只基金站上止盈线期间记录，跌回线下就清零 ——
+               止盈要的是「这一轮盈利期从高点回落多少」，不能拿两年前的高点来比。 */
+          try {
+            const sh = Number(h.shares) || 0, cs = Number(h.cost) || 0;
+            if (sh > 0 && cs > 0) {
+              const rNow = (sh * Number(h.nav) - cs) / cs;
+              /* 只比「最新一天」会把中间的峰值漏掉：上次刷新之后如果隔了几天，
+                 其中某天可能更高（实测某只纳指基金在 10-09 到过 +1.40%，那天没开 App，
+                 之后就一直记成 0）。这里把上次净值日之后的每一天都算一遍，取最大。
+                 份额/成本用当前值近似 —— 只用来找峰值，够用。 */
+              let rPeak = rNow;
+              const fbd = fundNavDate(String(h.first_buy_date || "").slice(0, 10));
+              const stopAt = prevNavDate || fbd;
+              if (pts.length && stopAt) {
+                for (let k = pts.length - 1; k >= 0 && k >= pts.length - 60; k--) {
+                  const day = pts[k].day;
+                  if (day <= stopAt) break;
+                  if (fbd && day < fbd) break;
+                  const r = (sh * Number(pts[k].nav) - cs) / cs;
+                  if (r > rPeak) rPeak = r;
+                }
+              }
+              const patch = {};
+              if (rPeak > (Number(saved.high_rate) || 0) + 1e-6) {
+                patch.high_rate = +rPeak.toFixed(6);
+              }
+              const line = stopLineOf(h.code) / 100;      // 小数，和 rNow 同单位
+              const pk = Number(saved.stop_peak) || 0;
+              if (rNow < line) {
+                if (pk) patch.stop_peak = 0;             // 跌回线下：本轮盈利期结束（档位留着）
+              } else if (rNow > pk + 1e-6) {
+                patch.stop_peak = +rNow.toFixed(6);      // 创新高：峰值跟着抬
+                if (Number(saved.stop_stage)) patch.stop_stage = 0;   // 创新高后档位重新开始
+              }
+              if (Object.keys(patch).length) {
+                const updated = await Cloud.updateIf("holdings", h.id, patch, {
+                  nav: saved.nav, nav_date: saved.nav_date, shares: saved.shares, cost: saved.cost,
+                  high_rate: saved.high_rate, stop_peak: saved.stop_peak, stop_stage: saved.stop_stage
+                });
+                if (updated) {
+                  Object.assign(h, patch);
+                  if (patch.high_rate != null) raised.push(h.name);
+                }
               }
             }
-            const patch = {};
-            if (rPeak > (Number(h.high_rate) || 0) + 1e-6) {
-              patch.high_rate = +rPeak.toFixed(6);
-              raised.push(h.name);
-            }
-            const line = stopLineOf(h.code) / 100;      // 小数，和 rNow 同单位
-            const pk = Number(h.stop_peak) || 0;
-            if (rNow < line) {
-              if (pk) patch.stop_peak = 0;             // 跌回线下：本轮盈利期结束（档位留着）
-            } else if (rNow > pk + 1e-6) {
-              patch.stop_peak = +rNow.toFixed(6);      // 创新高：峰值跟着抬
-              if (Number(h.stop_stage)) patch.stop_stage = 0;   // 创新高后档位重新开始
-            }
-            if (Object.keys(patch).length) {
-              await Cloud.update("holdings", patch, h.id);
-              Object.assign(h, patch);
-            }
-          }
-        } catch (e) {}
-        ok++;
-      } catch (e) { fail++; }
+          } catch (e) {}
+          ok++;
+        } catch (e) { fail++; }
+      }
+      S.retPct = Object.assign({}, S.retPct, allPct);
+      // 分红检测：新发现的写进 div_events，数量变多就提示一次
+      if (divFound.length) {
+        const before = (S.divEvents || []).length;
+        try { await syncDivEvents(divFound); } catch (e) {}
+        const after = (S.divEvents || []).length;
+        if (after > before) flash("发现 " + (after - before) + " 笔分红待确认，去「信息」看看", 3500);
+      }
+      /* 任一持仓的本轮数据不完整时，避免用部分结果覆盖组合快照和盈亏。 */
+      if (ok && !stale && !fail) {
+        const ledger = await recordToday();
+        if (ledger && !ledger.missing.length && !ledger.writeErr) {
+          try { localStorage.setItem("fund.pnlVer", String(PNL_VER)); } catch (e) {}
+        }
+        autoRecordDivs().catch(() => {});
+        await snapToday();
+      }
+      if (opts !== "silent") {
+        flash("净值已更新 " + ok + " 只" + (fail ? "，失败 " + fail : "") +
+          (stale ? " · " + stale + " 只仅返回旧数据，已保留原值" : "") +
+          (fromB ? " · " + fromB + " 只用了备用源" : "") +
+          (raised.length ? " · " + raised.length + " 只创新高" : ""));
+      }
+      render();
+    } finally {
+      clearTimeout(navGuard);
+      S.busy = false;
+      navStat(fail > 0, fail > 0 ? "更新失败 · 点此重试" : "");
     }
-    S.busy = false;
-    /* 全成功就收起状态块（回到「没有这个按钮」的样子）；有失败留一个可点的重试入口 */
-    clearTimeout(navGuard);
-    navStat(fail > 0, fail > 0 ? "更新失败 · 点此重试" : "");
-    S.retPct = Object.assign({}, S.retPct, allPct);
-    // 分红检测：新发现的写进 div_events，数量变多就提示一次
-    if (divFound.length) {
-      const before = (S.divEvents || []).length;
-      try { await syncDivEvents(divFound); } catch (e) {}
-      const after = (S.divEvents || []).length;
-      if (after > before) flash("发现 " + (after - before) + " 笔分红待确认，去「信息」看看", 3500);
-    }
-    await recordToday(pctMap);
-    /* 刚检出的分红里，到账日已经到了的直接入账 */
-    autoRecordDivs().catch(() => {});
-    if (opts !== "silent") {
-      flash("净值已更新 " + ok + " 只" + (fail ? "，失败 " + fail : "") +
-        (fromB ? " · " + fromB + " 只用了备用源" : "") +
-        (raised.length ? " · " + raised.length + " 只创新高" : ""));
-    }
-    await snapToday();
-    saveNavHistCloud();
-    render();
   }
 
   /* 收益算法版本：动了 pnlLedger 的口径就 +1。
      App 打开时发现本地记的版本和这个不一样，会在后台静默重算一次整本账 ——
      否则算法改了、库里还是旧口径的数，得用户自己去设置里点「重算」才生效。
      v3：分红流水改记除息日（原记发放日），除息日不再「凭空多跌一个分红额」。 */
-  const PNL_VER = 3;
+  const PNL_VER = 4;  // v4：净值日固定用上海时区，记账日顺延规则不变
 
   /* ---------- 每日盈亏：由交易流水全量回放 ---------- */
   /* 每只基金每天的收益 = 当天持有份额 ×（今日净值 − 昨日净值），再把所有基金加起来。
@@ -5165,11 +5279,11 @@
          「窗口第一天手里有多少份」。以前用 findIndex(第一笔流水)，一旦流水比净值窗口更早
          （历史净值只留最近若干点），findIndex 会返回 -1 并退回 1，把所有历史流水一次性
          灌进第一天，冒出一大笔假盈亏。 */
-      const winFirst = localDate(new Date(navs[0].t));
+      const winFirst = fundPointDate(navs[0]);
       /* 全部净值日期，用来把「记账日」落到真正有交易的那天：
          国庆这种长假，09-30 的收益按 +1 天会落到 10-01，可 10-01 根本没开市，
          支付宝是把这几天一起堆到节后第一个交易日（10-09）。 */
-      const navDays = navs.map((p) => localDate(new Date(p.t)));
+      const navDays = navs.map((p) => fundPointDate(p));
       let shares = 0, fi = 0;
       while (fi < fDates.length && fDates[fi] < winFirst) {
         const f = flow[fDates[fi++]];
@@ -5177,7 +5291,7 @@
       }
 
       for (let i = 1; i < navs.length; i++) {
-        const d = localDate(new Date(navs[i].t));
+        const d = fundPointDate(navs[i]);
         /* 这一天的盈亏最终记到哪个「记账日」（QDII 净值晚一天，记账日 = 净值日 + 1）
            —— 流水也要按记账日切，不能按净值日切。否则净值日 10-16 的跌只算到 10-16 之前
            的份额，10-19 才买的那笔被推到下一段，那天就比支付宝少 0.13 元（实测）。
@@ -5315,7 +5429,7 @@
       const list = led.missing.slice();
       for (let i = 0; i < list.length; i += 3) {
         await Promise.all(list.slice(i, i + 3).map(async (c) => {
-          try { S.navHist[c] = await loadFundData(c); } catch (e) { S.navHist[c] = S.navHist[c] || []; }
+          try { S.navHist[c] = mergeFundNav(S.navHist[c], await loadFundData(c)); } catch (e) {}
         }));
         if (list.length > 3) flash("补历史净值 " + Math.min(i + 3, list.length) + "/" + list.length, 8000);
       }
@@ -5392,7 +5506,7 @@
 
   /* 刷新净值后调用：按流水重算整本账（缺的历史净值只会补一次） */
   async function recordToday() {
-    try { await syncPnl(false); } catch (e) { /* 失败不阻断 */ }
+    try { return await syncPnl(false); } catch (e) { return null; }
   }
 
   /* 美股/全球类基金净值晚一天公布，收益归到次日 —— 和支付宝口径一致。
@@ -8065,7 +8179,7 @@
     // 只统计「买入以来」：把净值序列截到首次买入日之后
     const holdPts = (() => {
       if (!buyDate) return pts;
-      return pts.filter((x) => localDate(new Date(x.t)) >= buyDate);
+      return pts.filter((x) => fundPointDate(x) >= buyDate);
     })();
     const holdDays = buyDate ? Math.max(1, Math.round((Date.parse(today()) - Date.parse(buyDate)) / 864e5) + 1) : null;
     const accNow = pts.length && pts[pts.length - 1].acc != null ? pts[pts.length - 1].acc : null;
@@ -8097,11 +8211,11 @@
     /* 右侧「历史净值」：只取买入之后的净值点，最新在上，固定高度内上下滑 */
     const navFrom = h.first_buy_date ? String(h.first_buy_date).slice(0, 10) : "";
     const navPts = (S.navHist[code] || [])
-      .filter((x) => !navFrom || localDate(new Date(x.t)) >= navFrom);
+      .filter((x) => !navFrom || fundPointDate(x) >= navFrom);
 
     const navRows = navPts.slice().reverse().map((x) =>
       '<div class="nh-row"><span class="d">' +
-      dateLabel(localDate(new Date(x.t)), true) + "</span>" +
+      dateLabel(fundPointDate(x), true) + "</span>" +
       '<span class="n">' + Number(x.nav).toFixed(4) + "</span></div>").join("");
     const navHistHtml = '<div class="nav-hist"><div class="nh-title" style="display:flex;align-items:center;justify-content:space-between">' +
       "<span>历史净值</span><span class=\"nh-more\" id=\"navMore\">明细</span></div>" +
@@ -8297,12 +8411,12 @@
         t.trade_type === "买入").sort(ledgerOrder);
       const bnav = buys.length ? (Number(buys[0].nav) || 0) : 0;
       if (bnav > 0) {
-        let cut = all.findIndex((p) => localDate(new Date(p.t)) > buyD);
+        let cut = all.findIndex((p) => fundPointDate(p) > buyD);
         if (cut < 0) cut = all.length;
         /* 只在确认日往前 7 个净值日里找 —— 净值重复的债基不会匹配到几个月前 */
         for (let i = cut - 1; i >= 0 && i >= cut - 7; i--) {
           if (Math.abs((Number(all[i].nav) || 0) - bnav) < 5e-4) {
-            const d0 = localDate(new Date(all[i].t));
+            const d0 = fundPointDate(all[i]);
             if (d0 < startD) startD = d0;
             break;
           }
@@ -8311,7 +8425,7 @@
     }
     let base = all;
     if (startD) {
-      const from = all.findIndex((p) => localDate(new Date(p.t)) >= startD);
+      const from = all.findIndex((p) => fundPointDate(p) >= startD);
       if (from >= 0) {
         /* 严格从买入那天起，不再往前补点 —— 补进来的都是买入前的净值，
            和「买入以来」这个口径对不上（图上会出现买入前一个月的走势） */
@@ -8328,7 +8442,7 @@
       const f = base.filter((p) => p.t >= cut);
       if (f.length > 1) pts = f;
     }
-    const dates = pts.map((p) => localDate(new Date(p.t)));
+    const dates = pts.map((p) => fundPointDate(p));
     const navs = pts.map((p) => Number(p.nav) || 0);
 
     /* 区间收益 = 这段窗口里「我的钱」赚了多少 ÷ 当前持仓成本。
@@ -8339,7 +8453,7 @@
        所有档位同理，持有不满 N 天就从买入日开始（等于统计全部），满 N 天后自动归位。 */
     const perfPts = (() => {
       if (!startD) return pts;
-      const f = pts.filter((p) => localDate(new Date(p.t)) >= startD);
+      const f = pts.filter((p) => fundPointDate(p) >= startD);
       /* 买入之后还没有新净值（QDII T+2 的错位）：退到最后一个点，
          不拿整段买入前的历史当区间 —— 那样期初净值会是买入前的价格。 */
       return f.length ? f : pts.slice(-1);
@@ -8353,7 +8467,7 @@
 
     const hh = S.holdings.find((x) => x.code === S.detailCode) || {};
     const costNow = Number(hh.cost) || 0;
-    const dStart = localDate(new Date(perfPts[0].t));
+    const dStart = fundPointDate(perfPts[0]);
     /* 交易要统计到「今天」，不能只到最后一个净值日：
        期末市值用的是今天的最新份额，昨天/今天刚买的那笔如果按净值日截掉，
        买入支出就少了那一笔，区间盈亏会凭空多出来（实测 019305 多算 10 元 → +9.66）。 */
@@ -9213,7 +9327,7 @@
       const arr = S.navHist[code] || [];
       let best = null;
       for (let i = 0; i < arr.length; i++) {
-        const pd = localDate(new Date(arr[i].t));
+        const pd = fundPointDate(arr[i]);
         if (pd <= d) best = arr[i];
       }
       return best && Number(best.nav) > 0 ? Number(best.nav) : null;
@@ -11897,7 +12011,7 @@
     const findH = (code) => (S.holdings || []).find((x) => String(x.code) === String(code)) || null;
     const navDayOf = (code) => {
       const arr = S.navHist[code] || [];
-      return arr.length ? localDate(new Date(arr[arr.length - 1].t)) : "";
+      return arr.length ? fundPointDate(arr[arr.length - 1]) : "";
     };
     const kv = (k, v, color) =>
       '<div class="hold-row"><div class="hold-main"><div class="hold-name" style="font-weight:500">' + k +
@@ -12005,7 +12119,7 @@
       const navRows = (S.navHist[code2] || []).slice(-8).reverse().map((pp) => {
         const pc = pp.pct == null ? null : Number(pp.pct);
         const col = pc == null ? "" : (pc > 0.0001 ? C_UP : pc < -0.0001 ? C_DOWN : "");
-        return [localDate(new Date(pp.t)).slice(5),
+        return [fundPointDate(pp).slice(5),
           Number(pp.nav).toFixed(4),
           pc == null ? "—" : '<span' + (col ? ' style="color:' + col + '"' : "") + ">" +
             (pc >= 0 ? "+" : "") + pc.toFixed(2) + "%</span>"];
@@ -14276,11 +14390,11 @@
     const rvStartD = rows.length ? String(rows[0].d).slice(0, 10) : "";
     const rvEndD = rows.length ? String(rows[rows.length - 1].d).slice(0, 10) : "";
     const bAll = (S.bench || []).filter((p) => p && p.nav != null)
-      .filter((p) => inRange(localDate(new Date(p.t))));
+      .filter((p) => inRange(fundPointDate(p)));
     const bBase = (() => {
       if (!bAll.length) return null;
       if (!rvStartD) return bAll[0];
-      return bAll.find((p) => localDate(new Date(p.t)) >= rvStartD) || bAll[bAll.length - 1];
+      return bAll.find((p) => fundPointDate(p) >= rvStartD) || bAll[bAll.length - 1];
     })();
     /* 终点也跟组合对齐：组合最后一天有盈亏是哪天，基准就取到哪天。
        否则组合只到 10-15、基准却算到 10-30，又是两个区间。 */
@@ -14288,7 +14402,7 @@
       if (!bAll.length) return null;
       if (!rvEndD) return bAll[bAll.length - 1];
       const back = bAll.slice().reverse();
-      return back.find((p) => localDate(new Date(p.t)) <= rvEndD) || bAll[0];
+      return back.find((p) => fundPointDate(p) <= rvEndD) || bAll[0];
     })();
     const benchPer = (() => {
       if (!bBase || !bEnd || bEnd === bBase) return null;
@@ -14420,7 +14534,7 @@
             const acc0 = bBase.acc != null ? Number(bBase.acc) : nav0;
             bAll.forEach((p) => {
               const cur = p.acc != null ? Number(p.acc) : Number(p.nav) || 0;
-              bMap[localDate(new Date(p.t))] = (cur - acc0) / nav0 * 100;
+              bMap[fundPointDate(p)] = (cur - acc0) / nav0 * 100;
             });
           }
           let lastB = 0;
@@ -15980,7 +16094,7 @@
        但只在这笔「不比当前净值旧」的时候才填：补录一笔三天前的交易，
        那天的成交净值是三天前的价，拿它覆盖当前净值会让市值、收益率、配置偏离立刻算错，
        要等到下次刷新净值才恢复。 */
-    const curNavDate = h.nav_date ? localDate(new Date(h.nav_date)) : "";
+    const curNavDate = fundNavDate(String(h.nav_date || "").slice(0, 10));
     const theDate = String(date || "").slice(0, 10);
     if (nav > 0 && (!curNavDate || !theDate || theDate >= curNavDate)) {
       try { await Cloud.update("holdings", { nav: nav }, h.id); } catch (e) {}
@@ -16891,7 +17005,7 @@
     })();
     let start = 0;
     if (cutDate) {
-      const k = allRaw.findIndex((p) => localDate(new Date(p.t)) >= cutDate);
+      const k = allRaw.findIndex((p) => fundPointDate(p) >= cutDate);
       start = k < 0 ? allRaw.length : k;
     }
     const rows = [];
@@ -16899,7 +17013,7 @@
       const nv = Number(allRaw[i].nav) || 0;
       /* 涨跌要用买入日前一条净值算，所以 prev 从全量里取，不受截断影响 */
       const prev = i > 0 ? Number(allRaw[i - 1].nav) || 0 : null;
-      rows.push([localDate(new Date(allRaw[i].t)), nv, prev ? (nv - prev) / prev : null]);
+      rows.push([fundPointDate(allRaw[i]), nv, prev ? (nv - prev) / prev : null]);
     }
     rows.reverse();                                 // 新的在上
 
@@ -16914,7 +17028,7 @@
     /* 月份筛选：和每日收益页同一套。只列买入以来出现过的月份 */
     const navMonths = [];
     for (let i = start; i < allRaw.length; i++) {
-      const k = localDate(new Date(allRaw[i].t)).slice(0, 7);
+      const k = fundPointDate(allRaw[i]).slice(0, 7);
       if (navMonths.indexOf(k) < 0) navMonths.push(k);
     }
     navMonths.reverse();
@@ -16934,7 +17048,7 @@
     if (nmon !== "all") {
       let iBeg = -1, iEnd = -1;
       for (let i = start; i < allRaw.length; i++) {
-        if (localDate(new Date(allRaw[i].t)).slice(0, 7) !== nmon) continue;
+        if (fundPointDate(allRaw[i]).slice(0, 7) !== nmon) continue;
         if (iBeg < 0) iBeg = i;
         iEnd = i;
       }
@@ -17028,7 +17142,7 @@
         const f = base.filter((p) => p.t >= cutT);
         if (f.length > 1) pts = f;                 // 只剩一个点就还画全段，不然图是空的
       }
-      const dates = pts.map((p) => localDate(new Date(p.t)));
+      const dates = pts.map((p) => fundPointDate(p));
       const navs = pts.map((p) => Number(p.nav) || 0);
       if (navs.length < 2) {
         el.innerHTML = '<div class="empty" style="padding:34px 0">这段时间没有净值</div>';
