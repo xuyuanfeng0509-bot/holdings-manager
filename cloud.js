@@ -1,13 +1,29 @@
 /* 云服务客户端 —— 单例，Auth / Database / Storage / LLM 共用 */
 (function () {
   const cfg = window.PUBLIC_CONFIG;
-  if (!window.WorkBuddyCloud) throw new Error("SDK 未加载：vendor/workbuddy-cloud-sdk.js");
+  /* 这两处以前是静默抛错：cloud.js 在 app.js 之前执行，那时 app.js 的 error 监听还没挂上，
+     错误直接被吞，页面上只剩一句「Cloud is not defined」，看不出真因（2026-12-09 踩）。
+     现在把原因记到 window.__hbCloudErr，出错提示条会显示出来。 */
+  if (!window.WorkBuddyCloud) {
+    window.__hbCloudErr = "云 SDK 未加载";
+    throw new Error("SDK 未加载：vendor/workbuddy-cloud-sdk.js");
+  }
+  if (!cfg) {
+    window.__hbCloudErr = "config.js 没跑起来";
+    throw new Error("缺少云服务配置：config.js");
+  }
 
-  const cloud = window.WorkBuddyCloud.createWorkBuddyCloud({
-    endpoint: cfg.endpoint,
-    oauthRelayBaseUrl: cfg.oauthRelayBaseUrl,
-    publishableKey: cfg.publishableKey
-  });
+  let cloud = null;
+  try {
+    cloud = window.WorkBuddyCloud.createWorkBuddyCloud({
+      endpoint: cfg.endpoint,
+      oauthRelayBaseUrl: cfg.oauthRelayBaseUrl,
+      publishableKey: cfg.publishableKey
+    });
+  } catch (e) {
+    window.__hbCloudErr = "云 SDK 初始化失败：" + (e && e.message);
+    throw e;
+  }
 
   /* 写之前先确认还带着登录凭证。
      SDK 注入 Authorization 时，拿不到 token 会「悄悄不设这个头」，
@@ -176,6 +192,28 @@
       }
       /* 查不到：当前账号下确实看不见了。语义上只保证「不可见」，不影响使用 */
       return [];
+    },
+    /* 整表清空（注销账号用，2026-12-09 加）：
+       按 owner_id 一次删掉这张表里当前账号的全部行，然后**回查一次**。
+       判据和单条 remove 一致 —— 只认「查不到」，不看 delete 返回了什么：
+       DELETE 的返回受服务端单次行数上限影响，可能只回 1000 行，
+       所以返回行数只用来报数，「清干净了没」一律看回查。 */
+    async purge(table, uid) {
+      if (!uid) throw new Error("拿不到账号 ID，无法确定删除范围（已中止，未删任何数据）");
+      let tok = "";
+      try { tok = await cloud.auth.getAccessToken(); } catch (e) { tok = ""; }
+      if (!tok) throw new Error("登录状态已失效，无法确认删除结果");
+
+      const del = () => cloud.database.from(table).delete().eq("owner_id", uid).select("id");
+      let rows = unwrap(await del());
+      if (!rows || !rows.length) {
+        try { await cloud.auth.refreshSession(); } catch (e) {}
+        rows = unwrap(await del());
+      }
+      /* 回查：这才是「清干净了没」的唯一判据 */
+      const left = unwrap(await cloud.database.from(table).select("id").eq("owner_id", uid).limit(1));
+      if (left && left.length) throw new Error(table + " 表还有残留，没有清干净");
+      return (rows || []).length;
     },
     /* 条件更新 = 抢锁（2026-12-06 加，用于分红防重复入账）：
        只在 where 条件仍成立时才改，返回被改的行使调用方知道「是不是我抢到的」。

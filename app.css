@@ -980,6 +980,8 @@ body{overscroll-behavior-y:contain}
   padding:0 13px;background:#FAFBFC;outline:none;color:var(--text)
 }
 .field input:focus,.field select:focus{border-color:var(--blue);background:#fff}
+/* 禁用的输入框要看得出来不能用（注销账号未导出备份时就是这种状态） */
+.field input:disabled{background:#F3F5F8;color:var(--text3);cursor:not-allowed}
 .err{color:var(--down);font-size:12.5px;margin-top:-6px;margin-bottom:12px;min-height:17px}
 
 /* ---------- 弹层 ---------- */
@@ -998,6 +1000,14 @@ body{overscroll-behavior-y:contain}
 @keyframes pop{from{transform:scale(.93);opacity:0}to{transform:scale(1);opacity:1}}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;padding:12px 2px 6px}
 .sheet-head h3{margin:0;font-size:16px;font-weight:600}
+/* 注销账号：删除范围清单（2026-12-09）。两列对齐，「删掉什么」要能一眼扫完 */
+.pg-list{border:1px solid var(--line);border-radius:12px;padding:1px 12px}
+.pg-list>div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;
+  font-size:12px;border-bottom:1px solid var(--line)}
+.pg-list>div:last-child{border-bottom:0}
+.pg-list>div>span:first-child{color:var(--text2);min-width:0}
+.pg-list>div>span:last-child{color:var(--text);font-weight:600;text-align:right;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
 /* 「换一只基金」弹窗（份额核对）：清单可能十几只，靠 .sheet 自己的 max-height + overflow 滚 */
 .shp-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;
   padding:11px 2px;border:0;background:none;font-family:inherit;color:inherit;

@@ -4,6 +4,25 @@
 
   /* ---------- 出错要有提示，别白屏 ---------- */
   let errShown = 0;
+  /* 诊断行（2026-12-09）：一句话说清「现在跑的是哪份网页、云 SDK 在不在、缺了什么」。
+     APK 里报 Cloud is not defined 时，光看这一行就能分出：本地目录缺文件 / WebView 太老 / 配置没加载。
+     只在报错条里出现，正常使用看不到。 */
+  function diagText() {
+    try {
+      const u = String(location.href || "").replace(/^file:\/\//, "");
+      const short = u.length > 58 ? "…" + u.slice(-58) : u;
+      const miss = (window.__hbMiss && window.__hbMiss.length) ? window.__hbMiss.join("、") : "无";
+      const errs = (window.__hbScriptErr && window.__hbScriptErr.length)
+        ? window.__hbScriptErr.slice(0, 2).join(" / ") : "无";
+      const wv = (String(navigator.userAgent || "").match(/Chrome\/[\d.]+/) || ["内核未知"])[0];
+      return "跑了哪份：" + short +
+        "\nSDK：" + (typeof window.WorkBuddyCloud) + " · 配置：" + (typeof window.PUBLIC_CONFIG) +
+        " · 壳：" + (window.HBApp ? "APK" : "网页") + " · " + wv +
+        "\n缺文件：" + miss +
+        "\n云：" + (window.__hbCloudErr || "已初始化") +
+        "\n早期错误：" + errs;
+    } catch (e) { return "诊断行读取失败"; }
+  }
   function showFatal(msg) {
     try {
       const now = Date.now();
@@ -19,7 +38,8 @@
         el.onclick = () => { if (el.parentNode) el.parentNode.removeChild(el); };
         document.body.appendChild(el);
       }
-      el.innerHTML = "出了点问题：" + String(msg || "").slice(0, 160) + "<br><span style=\"opacity:.6\">点一下关掉；刷新页面通常能恢复</span>";
+      el.innerHTML = "出了点问题：" + String(msg || "").slice(0, 160) + "<br><span style=\"opacity:.6\">点一下关掉；刷新页面通常能恢复</span>" +
+        "<br><span style=\"opacity:.5;font-size:10.5px;line-height:1.55;white-space:pre-line\">" + diagText() + "</span>";
     } catch (e) {}
   }
   window.addEventListener("error", (e) => {
@@ -146,8 +166,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.322";
-  const APP_BUILD = "2.10.322";
+  const APP_VER = "v2.10.333";
+  const APP_BUILD = "2.10.333";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -488,7 +508,7 @@
 
     /* 净值自动补齐（2026-12-09）：几天不打开也不会留下空档。
        放在最后、异步跑 —— 首屏该显示的先用库里已有的数据画出来，不让它等网络。 */
-    setTimeout(() => { autoRefreshNav().catch(() => {}); }, 1200);
+    setTimeout(() => { openedSync(); }, 800);
   }
 
 
@@ -1727,6 +1747,21 @@
              date: pts[0].ts.slice(0, 10) };
   }
 
+  /* 五日图实际有几天：按「相邻两点间隔 > 100 分钟」切天（和绘图里 fiveDays 同一规则）。
+     用途是判断「这个源给够 5 天了没」—— 只看点数的话，1 天 240 点也会被当成成功，
+     结果再也不去试另一个源（2026-12-09 用户报「红利低波/黄金只有 1~2 天」的根因）。 */
+  function trendDayCount(pts) {
+    if (!pts || pts.length < 2) return 0;
+    let n = 1;
+    for (let i = 1; i < pts.length; i++) {
+      const a1 = Date.parse(String(pts[i - 1].ts).replace(" ", "T"));
+      const b1 = Date.parse(String(pts[i].ts).replace(" ", "T"));
+      if (!isFinite(a1) || !isFinite(b1)) continue;
+      if (b1 - a1 > 100 * 60000) n++;
+    }
+    return n;
+  }
+
   /* 腾讯分时：盘中给当天每个分钟点；未开盘时往往一个点都不给，
      被 WAF 挡回来时甚至返回一段 HTML（不是 JSON）。两种情况都当「没拿到」，
      由 loadTrend 交给东财兜底。 */
@@ -1778,7 +1813,59 @@
              pts: pts, dp: 2, date: dd || null };
   }
 
+  /* ---------- 后端适配（2026-12-09 加） ----------
+     同源 /api/*：多源拼装、缓存、降级都在服务端做，前端只认一份结构。
+     后端没起（比如直接用 file:// 打开、或旧静态部署）就静默回落原来的直连逻辑，
+     所以这一层不影响离线可用性。 */
+  let API_OK = null;                 // null=还没探过 / true / false
+  async function apiReady() {
+    if (API_OK !== null) return API_OK;
+    try {
+      const r = await fetch(apiWithShare("api/health"), { cache: "no-store" });
+      const j = await r.json();
+      API_OK = !!(j && j.ok);
+    } catch (e) {
+      API_OK = false;
+    }
+    return API_OK;
+  }
+  /* 站点网关按 URL 上的 sharecode 放行；fetch 是新请求，必须自己带上，
+     否则拿到的是「链接不完整」那张 HTML，不是 JSON（2026-12-09 踩到） */
+  function apiShare() {
+    try {
+      const sc = new URLSearchParams(location.search).get("sharecode");
+      return sc ? sc : "";
+    } catch (e) {
+      return "";
+    }
+  }
+  function apiWithShare(path) {
+    const sc = apiShare();
+    if (!sc) return path;
+    return path + (path.indexOf("?") >= 0 ? "&" : "?") + "sharecode=" + encodeURIComponent(sc);
+  }
+  async function apiJSON(path) {
+    if (!(await apiReady())) return null;
+    try {
+      const r = await fetch(apiWithShare(path), { cache: "no-store" });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return j && !j.error ? j : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function loadTrend(q) {
+    const viaApi = await apiJSON("api/trend?m=minute&c=" + encodeURIComponent(q));
+    if (viaApi && viaApi.pts && viaApi.pts.length > 10) {
+      return { name: viaApi.name, dp: viaApi.dp, preClose: viaApi.preClose,
+               pts: viaApi.pts };
+    }
+    return loadTrendDirect(q);
+  }
+
+  async function loadTrendDirect(q) {
     const pref = srcPref("minute");
     if (pref === "tx") return await loadTrendTx(q).catch(() => null);
     const emSecids = q.indexOf("em:") === 0 ? [q.slice(3)] : usEmSecids(q);
@@ -1807,24 +1894,100 @@
     return null;
   }
 
-  /* 五日优先腾讯 day/query，东财分时保留后备，与日K接口的故障隔离。 */
-  async function loadTrend5(q) {
-    const pref = srcPref("five");
-    if (pref === "tx") return await loadTrend5Tx(q).catch(() => null);
-    if (pref !== "em") {
-      const tx = await loadTrend5Tx(q).catch(() => null);
-      if (tx) return tx;
-    }
-    const cands = klineCandidates(q) || [];
-    const hit = (S.emCache || {})[q];
-    const order = hit ? [hit].concat(cands.filter((x) => x !== hit)) : cands;
-    for (let i = 0; i < order.length; i++) {
-      const t = await fetchTrendEm(order[i], 5).catch(() => null);
-      if (t && t.pts && t.pts.length > 10) { (S.emCache = S.emCache || {})[q] = order[i]; return t; }
-    }
-    return null;
+  /* 五日取数（2026-12-09 改写）：
+     · 顺序：auto = 东财优先（覆盖最广：A股/港股/中证H系/黄金/美股都能给），不足 4 天再试腾讯；
+       pref=tx 才是腾讯优先，pref=em 就只用东财（设置里「行情数据源」选的）。
+     · 判据：切出来的**天数 ≥ 4** 才算拿到五日。以前只看点数 > 10，1 天 240 点也算成功，
+       于是再也不试另一个源 —— 红利低波、黄金就卡在 1~2 天。
+     · 两个源都不足 5 天时，把最好的那个返回，并带 days 让绘图标出「仅 N 天」。 */
+  /* 东财 5 分钟K（klt=5）：一条路通吃所有品种。
+     trends2(ndays=5) 对中证 H 系、上金所黄金只回 1~2 天，而 5 分钟 K 能给满 5 天
+     —— 2026-12-09 在服务端实测（H30269 420 根 / 黄金 321 点）。 */
+  async function fetchKline5Em(secid, lmt) {
+    const url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=" + encodeURIComponent(secid) +
+      "&klt=5&fqt=1&lmt=" + (lmt || 420) + "&end=20500101" +
+      "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&_=" + Date.now();
+    const j = await quoteHistoryJson(url, true);
+    const d = j && j.data;
+    if (!d || !Array.isArray(d.klines) || d.klines.length < 10) return null;
+    const all = d.klines.map((row) => {
+      const a = String(row).split(",");
+      const ts = String(a[0]).slice(0, 16).replace("T", " ");
+      return { ts: ts, t: ts.slice(11, 16), p: Number(a[2]), v: Number(a[5]) || 0,
+               o: Number(a[1]) || 0, avg: null };
+    }).filter((x) => x.p > 0);
+    if (all.length < 10) return null;
+    const k = 裁最近几天(all, 5);
+    return { name: d.name || secid, preClose: null, dp: Number(d.decimal) || 2,
+             pts: k.pts, days: k.n, date: String(k.pts[0].ts).slice(0, 10) };
   }
 
+  /* 只留最后 n 个交易日（与绘图 fiveDays 同一条切段规则：间隔 > 100 分钟算新的一天）。
+     不裁的话取 420 根会跨 6~9 天，图上就画成九段。 */
+  function 裁最近几天(pts, n) {
+    const cuts = [0];
+    for (let i = 1; i < pts.length; i++) {
+      const a = Date.parse(String(pts[i - 1].ts).replace(" ", "T"));
+      const b = Date.parse(String(pts[i].ts).replace(" ", "T"));
+      if (isFinite(a) && isFinite(b) && b - a > 100 * 60000) cuts.push(i);
+    }
+    const 起点 = cuts.length > n ? cuts[cuts.length - n] : 0;
+    return { pts: pts.slice(起点), n: Math.min(n, cuts.length) };
+  }
+
+  async function loadTrend5(q) {
+    /* 后端优先：它在服务端已经把「东财 5 分钟K / 腾讯 day / 东财 trends」都试过一遍，
+       并按天数挑最好的那个，前端不用再猜 */
+    const viaApi = await apiJSON("api/trend?m=five&c=" + encodeURIComponent(q));
+    if (viaApi && viaApi.pts && viaApi.pts.length > 10) {
+      return { name: viaApi.name, dp: viaApi.dp, preClose: viaApi.preClose,
+               pts: viaApi.pts, days: viaApi.days,
+               date: String(viaApi.pts[0].ts || "").slice(0, 10) };
+    }
+    return loadTrend5Direct(q);
+  }
+
+  async function loadTrend5Direct(q) {
+    const pref = srcPref("five");
+    const tryEm = async () => {
+      const cands = klineCandidates(q) || [];
+      const hit = (S.emCache || {})[q];
+      const order = hit ? [hit].concat(cands.filter((x) => x !== hit)) : cands;
+      let best = null;
+      /* ① 5 分钟 K（覆盖最全，优先） */
+      for (let i = 0; i < order.length; i++) {
+        const t = await fetchKline5Em(order[i], 420).catch(() => null);
+        if (!t || !t.pts || t.pts.length < 10) continue;
+        if (!best || t.days > best.days) best = t;
+        if (t.days >= 4) { (S.emCache = S.emCache || {})[q] = order[i]; return t; }
+      }
+      /* ② trends2（kline 挂了才走这里） */
+      for (let i = 0; i < order.length; i++) {
+        const t = await fetchTrendEm(order[i], 5).catch(() => null);
+        if (!t || !t.pts || t.pts.length < 10) continue;
+        t.days = trendDayCount(t.pts);
+        if (!best || t.days > best.days) best = t;
+        if (t.days >= 4) { (S.emCache = S.emCache || {})[q] = order[i]; return t; }
+      }
+      return best;
+    };
+    const tryTx = async () => {
+      const t = await loadTrend5Tx(q).catch(() => null);
+      if (t && t.pts && t.pts.length >= 10) t.days = trendDayCount(t.pts);
+      return t;
+    };
+    let first = tryEm, second = tryTx;
+    if (pref === "tx") { first = tryTx; second = tryEm; }
+    else if (pref === "em") { second = null; }
+    let best = await first();
+    if (!best || (best.days || 0) < 4) {
+      if (second) {
+        const b = await second();
+        if (b && b.pts && (b.days || 0) > ((best && best.days) || 0)) best = b;
+      }
+    }
+    return best;
+  }
   /* ---------- 日/周/月K：腾讯分市场取数，东财及注明日期的历史缓存后备 ---------- */
   const HK_EM = { HSI: "100.HSI", HSTECH: "124.HSTECH", HSCEI: "100.HSCEI" };
   function klineCandidates(q) {
@@ -1954,7 +2117,7 @@
     });
     if (pts.length < 2) return null;
     const qt = node.qt && node.qt[symbol];
-    return { name: (qt && qt[1]) || symbol, dp: /^hk\d/.test(symbol) ? 3 : 2,
+    return { name: (qt && qt[1]) || symbol, dp: /^hk\d/.test(symbol) ? 3 : 2, days: days.length,
              preClose: Number(days[0].prec) > 0 ? Number(days[0].prec) : null,
              pts: pts, date: pts[0].ts.slice(0, 10), source: "tencent" };
   }
@@ -2596,6 +2759,14 @@
     const q = S.qCode;
     /* five = 五日图：5 个交易日的分时横着拼起来，不是 K 线，也不是单日分时 */
     const isFive = mode === "five";
+    /* 天数不足 5 天就明说 —— 红利低波、黄金这类数据源只给 1~2 天，
+       不写清楚的话看起来就是「五日没生效 / 图坏了」（2026-12-09 用户报） */
+    if (isFive) {
+      const dn = (t && t.days) || 0;
+      const m = $("qMsg");
+      if (m) m.textContent = dn && dn < 5 ?
+        "只有 " + dn + " 天分时（该品种的数据源只提供这么多）" : "";
+    }
     const isK = mode === "day" || mode === "week" || mode === "month";
     if (isK && (!t || !t.rows || !t.rows.length)) return;
     if (!isK && (!t || !t.pts || !t.pts.length)) return;
@@ -4775,34 +4946,37 @@
     return S.navHist[code] || [];
   }
 
-  /* 每次打开都自动刷净值（2026-12-09 定稿）。
-     用户要的就是「每次打开都刷新」，不按天、不按小时节流 ——
-     之前那套「pnl 日历对比 + 4 小时窗口」既看错字段（QDII 记账日顺延导致
-     日历永远等于今天），又跟净值公布时段（20:00 后）错位，
-     表现就是「打开不更新、下拉才更新」。
-     只留 15 秒去重：冷启动的 loadAll 和 visibilitychange 可能连着触发两次，
-     那一次重复没有意义；除此之外每次进入都真去拉一遍。 */
-  const NAV_AUTO_AT = "fund.navAutoAt2";
-  function navAutoDue(at, now, gapMs) {
-    return !at || now - at >= (gapMs || 15000);
-  }
-  async function autoRefreshNav() {
+  /* 每次打开就完整同步一次（2026-12-09 用户要求定稿）。
+     顺序：拉最新净值 → 按流水重算每日盈亏 → 重画。不问时间、不做节流、不看版本号。
+     ｜触发点有三个，都算「打开」：冷启动 / 从后台切回 / 页面从缓存恢复。
+     ｜只留两个必要保护（都不是频率限制）：
+     ① 防重入：同一时刻只跑一次 —— 否则三个触发点会并发写库；
+     ② syncPnl 里「数据不全就不写库」的保护不动 —— 那是防写坏账，不是节流。 */
+  let openedSyncing = false;
+  async function openedSync() {
+    if (openedSyncing) return;
     const funds = (S.holdings || []).filter((h) => h && h.kind === "fund" && h.code);
     if (!funds.length) return;
-    let at = 0;
-    try { at = Number(localStorage.getItem(NAV_AUTO_AT) || 0); } catch (e) {}
-    const now = Date.now();
-    if (!navAutoDue(at, now)) return;
-    try { localStorage.setItem(NAV_AUTO_AT, String(now)); } catch (e) {}
-    await refreshNav("silent");
+    openedSyncing = true;
+    try {
+      await refreshNav("silent");
+      await syncPnl(false);
+      try { localStorage.setItem("fund.pnlVer", String(PNL_VER)); } catch (e) {}
+      render();
+    } catch (e) {
+      /* 静默：不打断看盘。失败时右上角那行「更新失败 · 点此重试」会亮 */
+    } finally {
+      openedSyncing = false;
+    }
   }
-  /* 从后台切回前台也算「打开」：WebView 切回来不会重新加载页面，
-     不挂这个监听就永远只有冷启动那一次会刷 */
+  /* 从后台切回前台也算「打开」：WebView 切回来不会重新加载页面 */
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     const av = $("appView");
-    if (av && !av.hidden) autoRefreshNav().catch(() => {});
+    if (av && !av.hidden) openedSync();
   });
+  /* 从 bfcache 恢复（前进后退）时 visibilitychange 不一定触发，补一个 */
+  window.addEventListener("pageshow", (e) => { if (e.persisted) openedSync(); });
 
   function navStat(on, txt) {
     const el = $("hRef");
@@ -5417,6 +5591,7 @@
       /* 收益口径改过版：老账是旧算法算的，隔一会儿在后台重算一次再重画。
          放 1.5 秒是为了先让首屏出来，别和净值加载抢带宽。 */
       setTimeout(() => {
+        if (openedSyncing) return;      /* 打开同步正在重算，别再插一脚 */
         let cur = "";
         try { cur = String(localStorage.getItem("fund.pnlVer") || ""); } catch (e) {}
         if (cur === String(PNL_VER)) return;
@@ -5471,8 +5646,25 @@
   }
 
 
-  /* 强制更新：注销 Service Worker + 清缓存 + 带时间戳重载 */
+  /* 本地 APK 的更新必须交给壳下载；file: 下 fetch 相对路径读不到线上版本，
+     给本地 URL 加时间戳也不会把新版网页下载进来。旧壳明确提示覆盖安装。 */
+  function nativeUpdate(silent) {
+    if (location.protocol !== "file:") return false;
+    const bridge = window.HBApp;
+    if (bridge && typeof bridge.checkUpdate === "function") {
+      try { bridge.checkUpdate(!silent, APP_BUILD); }
+      catch (e) { if (!silent) flash("未能启动客户端更新，请退出后重开 App 再试", 4000); }
+    } else if (!silent) {
+      flash(/HBApp\//.test(navigator.userAgent || "")
+        ? "当前安卓客户端不支持手动更新，请覆盖安装新版客户端，保留应用数据"
+        : "本地预览不能在线更新，请打开已发布的网页", 5000);
+    }
+    return true;
+  }
+
+  /* 网页强制更新：注销 Service Worker + 清缓存 + 带时间戳重载 */
   async function forceUpdate() {
+    if (nativeUpdate(false)) return;
     flash("正在清除缓存…", 1500);
     try {
       if ("serviceWorker" in navigator) {
@@ -5499,6 +5691,7 @@
      所以这里显式带上 sharecode，失败再自动重试一次兜住瞬时抖动。 */
   async function checkUpdate(silent) {
     S.updAt = Date.now();
+    if (nativeUpdate(silent)) return;
     if (!silent) flash("检查中…", 1500);
     let sc = "";
     try { sc = new URLSearchParams(location.search).get("sharecode") || ""; } catch (e) {}
@@ -5779,7 +5972,7 @@
       : S.page === "help" ? "帮助"
       : S.page === "settings" ? "设置"
       : S.page === "week" ? "周收益"
-      : S.page === "chat" ? "问一句"
+      : S.page === "chat" ? "客服"
       : S.page === "pol" ? "政客持仓"
       : S.page === "targets" ? "止盈线"
       : S.page === "addcfg" ? "加仓线"
@@ -5865,6 +6058,18 @@
     if (tGear) {
       tGear.hidden = !onMeTab;
       if (onMeTab) tGear.onclick = () => { S.page = "settings"; S.detailCode = null; render(); };
+    }
+    /* 客服（耳机）：原「问一句」底部按钮的替代入口，2026-12-09 用户要求挪到齿轮左边。
+       进的是同一张对话页，只是名字换成「客服」、能答的范围扩到「软件怎么用」。 */
+    const tSvc = $("topService");
+    if (tSvc) {
+      tSvc.hidden = !onMeTab;
+      if (onMeTab) tSvc.onclick = () => {
+        S.chat = S.chat || [];
+        S.page = "chat";
+        S.detailCode = null;
+        render();
+      };
     }
     const ta = $("topAction");
     if (ta) {
@@ -7653,7 +7858,11 @@
           "数据按手机号隔离：<b>换号登录就是空账号</b>。搬数据 = 旧号导出 JSON → 新号恢复；同号重登数据都在。"
         ])) +
 
-      '<div class="help-foot">写得不清楚的地方，直接说。</div>';
+      /* 第 8 节直接渲染客服用的同一份界面地图（UI_GUIDE）：
+         两处内容必须一模一样，否则用户按帮助页操作、客服却说没有这个入口。 */
+      sec("8", "界面入口在哪", df(UI_GUIDE)) +
+
+      '<div class="help-foot">写得不清楚的地方，直接说。也可以点「我的」右上角的耳机问客服。</div>';
   }
 
   /* 清仓分析（独立页）：已实现收益排行，默认降序，可切升序 */
@@ -10159,6 +10368,134 @@
     S.holdings = []; S.txs = []; location.reload();
   }
 
+  /* ---------- 注销账号：清空该账号的全部云端 + 本地数据（2026-12-09 加） ----------
+     用户要的是「清除该账号的所有数据」。能做到的边界必须写在这里，也写在弹层里：
+       · 7 张表里 owner_id = 当前账号的行 —— 能删
+       · 本机 localStorage / IndexedDB 里的头像、昵称、归档 —— 能删
+       · 手机号这条账号记录本身 —— 删不掉：前端没有管理权限，SDK 也没提供删用户的接口。
+         清完重新登录是个空账本，手机号仍被占用。不写清楚就是骗人。 */
+  const PURGE_LAST_EXPORT = "fund.lastExport";
+  const PURGE_TABLES = ["pnl_daily", "pnl_calendar", "div_events", "snapshots",
+                        "holdings", "transactions", "app_state"];
+  const PURGE_TNAME = { pnl_daily: "逐日盈亏", pnl_calendar: "逐日明细", div_events: "分红事件",
+                        snapshots: "资产快照", holdings: "持仓", transactions: "交易流水",
+                        app_state: "配置与本地档案" };
+
+  function lastExportAt() {
+    try { return localStorage.getItem(PURGE_LAST_EXPORT) || ""; } catch (e) { return ""; }
+  }
+
+  /* 清本机：只清本 App 自己写进去的键（fund.* / hb_*），别的一律不碰。
+     逐条列举容易漏（这些键散在十几处），按前缀扫更稳。 */
+  function purgeLocal() {
+    let n = 0;
+    try {
+      const del = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || "";
+        if (/^(fund\.|hb_|hb-|workbuddy-cloud)/.test(k)) del.push(k);
+      }
+      del.forEach((k) => { localStorage.removeItem(k); n++; });
+    } catch (e) {}
+    try { indexedDB.deleteDatabase(AV_DB); } catch (e) {}   // 头像 Blob 在库里，删库比删键彻底
+    return n;
+  }
+
+  function openPurge() {
+    const nH = (S.holdings || []).length, nT = (S.txs || []).length;
+    const exp = lastExportAt();
+    const ok = !!exp;
+    const expTxt = ok
+      ? "上次导出：" + exp.slice(0, 10) + " " + exp.slice(11, 16)
+      : "本机没有导出过备份";
+    const row = (a, b) => "<div><span>" + a + "</span><span>" + b + "</span></div>";
+
+    openSheet(
+      '<div class="sheet-head"><h3>注销账号</h3><button class="icon-btn" id="pgClose">✕</button></div>' +
+      '<div class="mini-note" style="margin:0 0 10px;color:var(--down)">' +
+        "这一步会把这个账号的数据全部删掉，删完无法恢复。</div>" +
+      '<div class="pg-list">' +
+        row("交易流水", nT + " 条") +
+        row("持仓", nH + " 只") +
+        row("配置 · 目标比例 · 自选 · 提醒", "全部") +
+        row("逐日盈亏 · 收益日历 · 资产快照", "全部") +
+        row("分红事件 · 分红入账记录", "全部") +
+        row("本机头像 · 昵称 · 归档", "全部") +
+      "</div>" +
+      '<div class="mini-note" style="margin:10px 0 8px">' +
+        "只清数据、不销号：手机号还在，重新登录看到的是个空账本。" +
+        "想连手机号一起注销，目前只能换号处理。</div>" +
+      '<div class="mini-note" style="margin:0 0 10px;color:' + (ok ? "var(--text2)" : "var(--down)") + '">' +
+        expTxt + (ok
+          ? '（<a href="javascript:void 0" id="pgExport" style="color:var(--blue)">再导一份</a>）'
+          : "，按你的设定必须先导出备份才能继续。") + "</div>" +
+      '<div class="field"><label>输入「注销」两个字确认</label>' +
+        '<input id="pgWord" type="text" autocomplete="off" placeholder="' +
+          (ok ? "在这里输入" : "先导出备份才能继续") + '"' + (ok ? "" : " disabled") + "></div>" +
+      '<div class="err" id="pgErr"></div>' +
+      '<button class="btn btn-primary btn-block" id="pgGo" disabled>' +
+        (ok ? "永久删除全部数据" : "先导出备份") + "</button>"
+    );
+
+    $("pgClose").onclick = closeSheet;
+    if ($("pgExport")) $("pgExport").onclick = async () => { await exportAll(); openPurge(); };
+    const inp = $("pgWord"), go = $("pgGo");
+
+    /* 没导出过：按用户选的 B 方案，这里只放行「先导出」，输入框禁用、删不了 */
+    if (!ok) {
+      go.disabled = false;
+      go.onclick = async () => {
+        go.disabled = true; go.textContent = "正在打包…";
+        await exportAll();
+        openPurge();          // 重开一次，这次就带上「上次导出」了
+      };
+      return;
+    }
+    inp.oninput = () => { go.disabled = inp.value.trim() !== "注销"; };
+    go.onclick = () => purgeAccount();
+  }
+
+  async function purgeAccount() {
+    const errEl = $("pgErr"), go = $("pgGo");
+    const uid = S.uid || "";
+    if (!uid) { if (errEl) errEl.textContent = "拿不到账号 ID，已中止（没有删任何数据）"; return; }
+    if (go) { go.disabled = true; go.textContent = "正在删除…"; }
+
+    const done = [], fail = [];
+    for (let i = 0; i < PURGE_TABLES.length; i++) {
+      const tb = PURGE_TABLES[i];
+      try {
+        await Cloud.purge(tb, uid);
+        done.push(PURGE_TNAME[tb]);
+      } catch (e) {
+        fail.push(PURGE_TNAME[tb] + "：" + e.message);
+      }
+      if (go) go.textContent = "正在删除…（" + (i + 1) + "/" + PURGE_TABLES.length + "）";
+    }
+
+    /* 任何一张表没清干净就停下、不退出登录 —— 半清状态最糟，必须让人看见缺的是哪张 */
+    if (fail.length) {
+      if (errEl) errEl.innerHTML = "有表没清掉，已停止（仍未退出登录）：<br>" +
+        fail.map(esc).join("<br>") +
+        (done.length ? '<br><span style="color:var(--text2)">已清空：' + done.map(esc).join("、") + "</span>" : "");
+      if (go) {
+        go.disabled = false; go.textContent = "重试";
+        go.onclick = () => purgeAccount();
+      }
+      return;
+    }
+
+    if (go) go.textContent = "正在退出…";
+    try { await Cloud.signOut(); } catch (e) {}
+    const nLocal = purgeLocal();
+    try { sessionStorage.clear(); } catch (e) {}
+    if (errEl) {
+      errEl.style.color = "var(--text2)";
+      errEl.textContent = "已清空 " + done.length + " 张表、本机 " + nLocal + " 项，正在回到登录页…";
+    }
+    setTimeout(() => location.reload(), 900);
+  }
+
   /* APK 会在 UA 末尾挂 HBApp/x.y，据此判断当前跑的是哪个壳、哪一版 */
   function clientLabel() {
     const m = String(navigator.userAgent || "").match(/HBApp\/([\d.]+)/);
@@ -10184,6 +10521,11 @@
       (loadLogin().pwd ? "已开启 ›" : "未开启 ›") + "</span></div>" +
       '<div class="kv" id="setPwd" style="cursor:pointer"><span class="k">登录密码</span>' +
       '<span class="v" style="color:var(--text3)">›</span></div>' +
+      /* 注销入口之一（2026-12-09 用户选「两处都放」）：账号相关的都在这组里，
+         用跌色（本 App 的「危险」色就是 --down）区分，不新造颜色 */
+      '<div class="kv" id="setPurge" style="cursor:pointer">' +
+      '<span class="k" style="color:var(--down)">注销账号</span>' +
+      '<span class="v" style="color:var(--down)">清空全部数据 ›</span></div>' +
       "</div>" +
 
       '<div class="sec-title">工具</div><div class="card">' +
@@ -10237,7 +10579,9 @@
       '<span class="v" style="color:var(--blue)">使用说明 ›</span></div>' +
       "</div>" +
 
-      '<button class="btn btn-danger btn-block" id="setOut" style="margin-top:20px">退出登录</button>';
+      /* 注销入口之二：底部，和退出登录分开排，避免两者混成一片误点 */
+      '<button class="btn btn-ghost btn-block" id="setPurgeBtn" style="margin-top:20px;color:var(--down)">注销账号 · 清空全部数据</button>' +
+      '<button class="btn btn-danger btn-block" id="setOut" style="margin-top:10px">退出登录</button>';
 
 
     $("setPwd").onclick = openSetPwd;
@@ -10337,6 +10681,8 @@
       render();
     };
     if ($("setNotify")) $("setNotify").onclick = askNotify;
+    if ($("setPurge")) $("setPurge").onclick = openPurge;
+    if ($("setPurgeBtn")) $("setPurgeBtn").onclick = openPurge;
     $("setOut").onclick = doSignOut;
     /* 编辑持仓：切回持仓页并进编辑模式 */
     if ($("setEdit")) $("setEdit").onclick = () => {
@@ -13397,10 +13743,10 @@
           "</span><span>" + x[1] + "</span></button>").join("") +
       "</div>" +
 
-      assetHtml +
-
-      /* 「数据」和「设置」两组都挪进设置页（右上角齿轮进），首屏只留「问一句」 */
-      '<button class="btn btn-soft btn-block" id="mAI" style="margin-top:20px">问一句</button>';
+      assetHtml;
+      /* 底部那个「问一句」按钮撤掉了（2026-12-09 用户要求）：
+         它本质是「随时能问」，不是一次性的动作，挪到顶栏耳机图标更合理。
+         入口在 index.html 的 #topService，别在这里加回来。 */
 
     if ($("meEye")) {
       $("meEye").onclick = () => {
@@ -13444,14 +13790,7 @@
       S.page = "pnl"; S.detailCode = null; S.pnlPanel = 1; S.pnlBy = "pnl"; render();
     };
     if ($("meYtd")) $("meYtd").onclick = () => { S.page = "cumonly"; S.detailCode = null; render(); };
-    /* 数据组 / 版本 / 检查更新都挪到设置页了，这里只剩「问一句」。
-       现在进的是整页对话，不再是问一句就关的弹层 */
-    $("mAI").onclick = () => {
-      S.chat = S.chat || [];
-      S.page = "chat";
-      S.detailCode = null;
-      render();
-    };
+    /* 「问一句」按钮已撤，入口改为顶栏 #topService（客服耳机），绑定在 render() 里统一处理 */
     document.querySelectorAll(".qitem").forEach((b) => {
       b.onclick = () => {
         const k = b.dataset.q;
@@ -17488,10 +17827,40 @@
     }
   }
 
+  /* ---------- 界面地图（2026-12-09 加） ----------
+     一份内容、两处使用：① 客服的系统提示（回答「哪个按钮在哪」）
+                          ② 帮助页最后一节（用户自己翻）
+     分两处维护必然分叉，所以只写这一份。每条 = 入口路径 → 能干什么。
+     ★ 改界面入口时同步改这里，否则客服会告诉用户一个不存在的路径。 */
+  const UI_GUIDE = [
+    ["底部四个 tab", "持仓 / 自选 / 信息 / 我的。顺序能改：设置 → 工具 → 底部导航顺序，拖动或点上下箭头"],
+    ["持仓页", "顶部是市值和今日收益；下面每行一只基金，点一行进基金详情"],
+    ["换分类看", "持仓页表头左上的「产品名称 ▾」，可选全部或某个分类"],
+    ["记账", "持仓页右上角「＋ 记账」：传交易确认截图（可多张）或直接说一句话；日期取确认日期"],
+    ["基金详情", "从持仓点进去：净值曲线、这只的流水、每日收益、历史净值、份额核对都在里面"],
+    ["自选页", "看指数和 ETF 行情，点一行进分时 / 五日 / 日周月 K；右上放大镜是加自选"],
+    ["信息页", "公告提醒、分红待确认、每日复盘、再平衡提示；点开看原文"],
+    ["我的页", "总资产、今日与累计收益、资产明细、三列快捷入口（交易记录 / 收益走势 / 清仓分析）"],
+    ["配置页", "从「我的 → 资产明细 → 查看配置」进：每行灰条是目标、彩条是实际，右列是偏离"],
+    ["改目标比例", "配置页标题右侧「修改比例」；比例按灵活储蓄自动分三档（1 万以下 / 1~10 万 / 10 万以上）"],
+    ["三个收益页的区别", "「收益走势」看曲线；「收益分析」是月度年度复盘；「累计收益」是总账（赚了多少、胜率、回撤）"],
+    ["止盈线 / 加仓线", "设置 → 工具，逐只可改；不想被提醒就把那只关掉"],
+    ["提醒通知", "设置 → 工具 → 提醒通知；只有 App 开着才发，静态站做不到后台推送"],
+    ["备份 / 恢复", "设置 → 关于 → 备份 / 恢复，导出是 JSON；恢复只补缺不覆盖"],
+    ["改密码 / 自动登录", "设置 → 账号（第一组）"],
+    ["注销账号", "设置 → 账号里的「注销账号」，或设置页最底部；会清空该账号全部数据，手机号还在"],
+    ["净值什么时候更新", "每次打开 App 自动拉一次，标题栏会显示「净值 21:30」这样的时间；没到净值日的还是昨天的数"],
+    ["今日收益显示 0 或待更新", "净值还没出来（QDII 常晚一天），不是没赚也没亏"],
+    ["持仓和支付宝对不上", "先看「流水对账」和「份额核对」。本 App 以交易流水为准，持仓是算出来的"],
+    ["客服", "「我的」页右上角耳机图标，能问持仓、行情、收益，也能问上面这些操作"]
+  ];
+
   const CHAT_SYS =
-    "你是用户的基金持仓助理，正在和他连续对话。" +
+    "你是这个持仓管理 App 的客服，正在和唯一的用户连续对话。他能问你三类事：账本与收益、行情、以及软件怎么用。" +
     "【数据】下面会给一份账本底稿，那是已经查好的数；底稿里没有的（实时行情、公告原文、更早的流水），" +
     "用给你的工具去查，不要猜、不要编。" +
+    "【软件用法】问「哪个按钮在哪、某功能怎么操作」时，只能用下面【界面地图】里写明的入口回答；" +
+    "地图里没有的，直说「这里没有这个入口」，不要编路径、不要编按钮名。" +
     "【算法】可以做加减乘除、算占比、比较大小、按条件筛选，算完直接给数字。" +
     "【查不到】数据里没有、工具也查不到，就直说「这项没记」，并说明缺什么。" +
     "【禁止】不预测涨跌、不推荐具体买卖、不给目标价。" +
@@ -17501,7 +17870,9 @@
      比原来把历史拍成一段字符串更准，也更省 token（角色分明，模型不会把自己的话当数据）。 */
   function chatMessages(q) {
     const hist = (S.chat || []).filter((m) => !m.loading).slice(0, -1).slice(-8);
-    const msgs = [{ role: "system", content: CHAT_SYS + "\n\n【账本底稿】\n" + askBrief() }];
+    const guide = UI_GUIDE.map((x) => "· " + x[0] + "：" + x[1]).join("\n");
+    const msgs = [{ role: "system",
+      content: CHAT_SYS + "\n\n【界面地图】\n" + guide + "\n\n【账本底稿】\n" + askBrief() }];
     hist.forEach((m) => {
       if (!m.text) return;
       msgs.push({ role: m.role === "user" ? "user" : "assistant", content: m.text });
@@ -17512,14 +17883,15 @@
 
   function renderChatPage() {
     const msgs = S.chat || [];
-    const examples = ["这一周为什么亏", "哪只基金最拖后腿", "上证现在多少点", "黄金这两天怎么样", "有几只已经清仓"];
+    /* 客服能答的四类：账本与收益、行情、软件入口、具体问题（2026-12-09 从「问一句」升级） */
+    const examples = ["这个月亏在哪", "上证现在多少点", "备份怎么导出", "分红没到账怎么办", "目标比例怎么改"];
     const list = msgs.length
       ? msgs.map((m) => (m.role === "user"
         ? '<div class="msg me"><div class="bub">' + esc(m.text) + "</div></div>"
         : '<div class="msg ai"><div class="bub' + (m.loading ? " wait" : "") + '">' +
           (m.loading ? "思考中…" : esc(m.text)) + "</div></div>")).join("")
-      : '<div class="chat-empty"><div class="ce-t">可以连着问，我记得上文</div>' +
-        '<div class="ce-s">下面是几个常问的，点一下直接发</div>' +
+      : '<div class="chat-empty"><div class="ce-t">持仓、行情、软件怎么用，都能问</div>' +
+        '<div class="ce-s">可以连着问，我记得上文。下面是几个常问的</div>' +
         '<div class="ce-chips">' + examples.map((x) =>
           '<button class="ce-chip" data-q="' + esc(x) + '">' + x + "</button>").join("") + "</div></div>";
 
@@ -17527,7 +17899,7 @@
       (msgs.length ? '<div class="chat-top"><button id="chatClear" type="button">清空对话</button></div>' : "") +
       '<div class="chatwrap"><div id="chatList">' + list + "</div></div>" +
       '<div class="chatbar">' +
-        '<input id="chatIn" class="chat-in" type="text" enterkeyhint="send" autocomplete="off" placeholder="接着问…">' +
+        '<input id="chatIn" class="chat-in" type="text" enterkeyhint="send" autocomplete="off" placeholder="问持仓、行情或某个功能怎么用…">' +
         '<button id="chatSend" class="chat-send" type="button">发送</button>' +
       "</div>";
 
@@ -17760,6 +18132,9 @@
       document.body.appendChild(a);
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
+      /* 记一笔「什么时候导出过」：注销账号要求先有备份（2026-12-09 用户定 B 方案）。
+         只记时间、不校验文件还在不在 —— 弹层里会把时间显示出来，让人自己确认那份文件没删。 */
+      try { localStorage.setItem(PURGE_LAST_EXPORT, new Date().toISOString()); } catch (e) {}
       flash("已导出：持仓 " + pack.holdings.length + " 只、流水 " + pack.transactions.length + " 条");
     } catch (e) {
       flash("导出失败：" + e.message);
