@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.320";
-  const APP_BUILD = "2.10.320";
+  const APP_VER = "v2.10.322";
+  const APP_BUILD = "2.10.322";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -4775,21 +4775,34 @@
     return S.navHist[code] || [];
   }
 
-  /* 打开就自动补净值（2026-12-09）：不再需要外部每天点一次。
-     触发条件：库里最后一天不是今天（有缺口），或距上次自动跑超过 4 小时。
-     两种情况都不成立就不发请求，避免每次进 App 都打一轮接口。 */
-  const NAV_AUTO_AT = "fund.navAutoAt";
+  /* 每次打开都自动刷净值（2026-12-09 定稿）。
+     用户要的就是「每次打开都刷新」，不按天、不按小时节流 ——
+     之前那套「pnl 日历对比 + 4 小时窗口」既看错字段（QDII 记账日顺延导致
+     日历永远等于今天），又跟净值公布时段（20:00 后）错位，
+     表现就是「打开不更新、下拉才更新」。
+     只留 15 秒去重：冷启动的 loadAll 和 visibilitychange 可能连着触发两次，
+     那一次重复没有意义；除此之外每次进入都真去拉一遍。 */
+  const NAV_AUTO_AT = "fund.navAutoAt2";
+  function navAutoDue(at, now, gapMs) {
+    return !at || now - at >= (gapMs || 15000);
+  }
   async function autoRefreshNav() {
-    const last = (S.pnl && S.pnl.length) ? String(S.pnl[S.pnl.length - 1][0]).slice(0, 10) : "";
-    const d = new Date();
-    const today = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-    const gap = !last || last < today;
+    const funds = (S.holdings || []).filter((h) => h && h.kind === "fund" && h.code);
+    if (!funds.length) return;
     let at = 0;
     try { at = Number(localStorage.getItem(NAV_AUTO_AT) || 0); } catch (e) {}
-    if (!gap && Date.now() - at < 4 * 3600 * 1000) return;
-    try { localStorage.setItem(NAV_AUTO_AT, String(Date.now())); } catch (e) {}
+    const now = Date.now();
+    if (!navAutoDue(at, now)) return;
+    try { localStorage.setItem(NAV_AUTO_AT, String(now)); } catch (e) {}
     await refreshNav("silent");
   }
+  /* 从后台切回前台也算「打开」：WebView 切回来不会重新加载页面，
+     不挂这个监听就永远只有冷启动那一次会刷 */
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    const av = $("appView");
+    if (av && !av.hidden) autoRefreshNav().catch(() => {});
+  });
 
   function navStat(on, txt) {
     const el = $("hRef");
