@@ -146,8 +146,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.310";
-  const APP_BUILD = "2.10.310";
+  const APP_VER = "v2.10.316";
+  const APP_BUILD = "2.10.316";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -485,6 +485,10 @@
     /* 本地三项（头像/昵称/分红日志）从云端补一次 —— 换了设备、清了缓存才有东西可补。
        异步跑，不挡首屏；只在本地为空时填，不会冲掉本机已有值。 */
     pullLocal().catch(() => {});
+
+    /* 净值自动补齐（2026-12-09）：几天不打开也不会留下空档。
+       放在最后、异步跑 —— 首屏该显示的先用库里已有的数据画出来，不让它等网络。 */
+    setTimeout(() => { autoRefreshNav().catch(() => {}); }, 1200);
   }
 
 
@@ -1683,7 +1687,13 @@
 
   /* ndays > 1 就是「五日图」：一次拿连续 5 个交易日的分时，pts 里 ts 带完整日期 */
   async function fetchTrendEm(secid, ndays) {
-    const url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=" + secid +
+    /* 2026-12-09 定位到根因：trends2 **必须带 ut**，不传会被东财直接断连（RemoteDisconnected），
+       表现就是「分时图一片空白」，而同一 secid 的 stock/get 却正常 —— 看起来像数据源没数据。
+       ut 用的是公开匿名串，文档实测 push2his / push2 都认。
+       同时把域名从 push2his 换成 push2：前者是 CNAME 到 Azure 节点，从部分线路 TCP 层就不通；
+       后者是东财自建节点，同一个接口两边都能返回 241 条。 */
+    const url = "https://push2.eastmoney.com/api/qt/stock/trends2/get?secid=" + secid +
+      "&ut=fa5fd1943c7b386f172d6893dbfba10b" +
       "&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=" +
       (ndays || 1) + "&_=" + Date.now();
     const j = await quoteHistoryJson(url, true);
@@ -1769,6 +1779,8 @@
   }
 
   async function loadTrend(q) {
+    const pref = srcPref("minute");
+    if (pref === "tx") return await loadTrendTx(q).catch(() => null);
     const emSecids = q.indexOf("em:") === 0 ? [q.slice(3)] : usEmSecids(q);
     if (emSecids) {
       /* 试成功过的市场记下来，下次直接问它，不必再拿三个市场轮流试 */
@@ -1780,9 +1792,11 @@
       }
       return null;
     }
-    /* 先问腾讯：盘中它给的就是当天分时 */
-    const tx = await loadTrendTx(q).catch(() => null);
-    if (tx) return tx;
+    /* 先问腾讯：盘中它给的就是当天分时（指定走东财时跳过） */
+    if (pref !== "em") {
+      const tx = await loadTrendTx(q).catch(() => null);
+      if (tx) return tx;
+    }
     /* 没开盘 / 腾讯取不到 → 退到东财。东财 trends2 给的是「最近一个有数据的交易日」，
        所以九点半之前打开看到的是昨天那一整条，而不是一片空白。 */
     const cands = klineCandidates(q) || [];
@@ -1795,8 +1809,12 @@
 
   /* 五日优先腾讯 day/query，东财分时保留后备，与日K接口的故障隔离。 */
   async function loadTrend5(q) {
-    const tx = await loadTrend5Tx(q).catch(() => null);
-    if (tx) return tx;
+    const pref = srcPref("five");
+    if (pref === "tx") return await loadTrend5Tx(q).catch(() => null);
+    if (pref !== "em") {
+      const tx = await loadTrend5Tx(q).catch(() => null);
+      if (tx) return tx;
+    }
     const cands = klineCandidates(q) || [];
     const hit = (S.emCache || {})[q];
     const order = hit ? [hit].concat(cands.filter((x) => x !== hit)) : cands;
@@ -1968,12 +1986,17 @@
   }
 
   async function cachedKline(q, lmt, klt) {
-    if (!/^em:2\.[A-Za-z0-9]+$/.test(q)) return null;
+    /* 缓存里中证指数记作 em:2.<6位代码>，但自选里中证A500 存的是 sh000510 ——
+       同一个指数两个 ID，这里做一次换算，否则缓存永远查不到（2026-12-09）。 */
+    let key = q;
+    const mz = /^sh(000\d{3})$/.exec(q);
+    if (mz) key = "em:2." + mz[1];
+    if (!/^em:2\.[A-Za-z0-9]+$/.test(key)) return null;
     if (!S.historyPack) {
       S.historyPack = quoteHistoryJson("data/market-history.json?v=" + APP_BUILD, false).catch(() => null);
     }
     const pack = await S.historyPack;
-    const data = pack && pack.symbols && pack.symbols[q];
+    const data = pack && pack.symbols && pack.symbols[key];
     if (!data) return null;
     const rows = aggregateHistory(data.rows, klt).slice(-(lmt || 180));
     if (!rows.length) return null;
@@ -1982,8 +2005,15 @@
   }
 
   async function loadKline(q, lmt, klt) {
-    const tx = await fetchKlineTx(q, lmt, klt).catch(() => null);
-    if (tx) return tx;
+    const kind = klt === 102 ? "week" : (klt === 103 ? "month" : "day");
+    const pref = srcPref(kind);
+    /* 只走缓存：直接返回缓存结果（不再打任何接口） */
+    if (pref === "cache") return await cachedKline(q, lmt || 180, klt || 101);
+    if (pref !== "em") {
+      const tx = await fetchKlineTx(q, lmt, klt).catch(() => null);
+      if (tx) return tx;
+    }
+    if (pref === "tx") return null;   /* 指定腾讯：拿不到就如实返回空，不偷偷换源 */
     const cands = klineCandidates(q);
     const ck = q + "|" + (klt || 101);
     const hit = (S.klineCache || {})[ck];
@@ -2348,6 +2378,63 @@
     return result;
   }
 
+  /* 把日K聚合成周K/月K（2026-12-09）。
+     为什么需要：东财 klt=102/103（周/月）和 klt=101（日）是**同一条接口**，
+     那条线一断，日周月一起没。但日K有本地缓存，聚合出来就能撑住周/月两个视图。
+     规则按标准做法：开=首日开、收=末日收、高=max、低=min、量=求和。 */
+  function aggKline(k, period) {
+    const rows = (k && k.rows) || [];
+    if (!rows.length) return null;
+    const keyOf = (d) => {
+      const dt = new Date(d + "T00:00:00");
+      if (period === "week") {
+        const wd = dt.getDay() || 7;          /* 周日算一周的最后一天 */
+        dt.setDate(dt.getDate() - (wd - 1));
+        return dt.toISOString().slice(0, 10);
+      }
+      return String(d).slice(0, 7);           /* YYYY-MM */
+    };
+    const out = [];
+    let cur = null;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r || !isFinite(r.c)) continue;
+      const kk = keyOf(r.d);
+      if (!cur || cur.key !== kk) {
+        cur = { key: kk, d: r.d, o: r.o, c: r.c, h: r.h, l: r.l, v: r.v || 0 };
+        out.push(cur);
+      } else {
+        cur.d = r.d;                          /* 标签用这一期的最后一天 */
+        cur.c = r.c;
+        if (isFinite(r.h)) cur.h = Math.max(cur.h, r.h);
+        if (isFinite(r.l)) cur.l = Math.min(cur.l, r.l);
+        cur.v = (cur.v || 0) + (r.v || 0);
+      }
+    }
+    out.forEach((x) => { delete x.key; });
+    if (!out.length) return null;
+    return { name: k.name, dp: k.dp, rows: out, aggFrom: rows.length };
+  }
+
+  /* ---------- 数据源偏好（2026-12-09） ----------
+     用户要的是「自己能试哪条路通」：五个视图各选一个源，改完立刻生效。
+     auto = 保持原来的降级链（腾讯 → 东财 → 缓存）；指定源 = 只走那一个，失败就报错。
+     失败要如实报错，不能悄悄降级 —— 否则用户以为「东财通了」，其实偷偷走了腾讯。 */
+  const SRC_KINDS = [
+    { k: "minute", label: "分时", opts: ["auto", "tx", "em"] },
+    { k: "five",   label: "五日", opts: ["auto", "tx", "em"] },
+    { k: "day",    label: "日K",  opts: ["auto", "tx", "em", "cache"] },
+    { k: "week",   label: "周K",  opts: ["auto", "tx", "em", "cache"] },
+    { k: "month",  label: "月K",  opts: ["auto", "tx", "em", "cache"] }
+  ];
+  const SRC_NAME = { auto: "自动", tx: "腾讯", em: "东财", cache: "缓存" };
+
+  function srcPref(kind) {
+    const m = (S.prefs && S.prefs.src) || {};
+    const v = m[kind];
+    return SRC_NAME[v] ? v : "auto";
+  }
+
   /* ---------- 东方财富妙想 API（2026-12-09） ----------
      官方接口 mkapi2.dfcfs.com/finskillshub/api/claw/query，CORS 已放行（实测会精确回显本站域名）。
      认证走 header apikey —— **Key 由用户自己在设置页填**，代码里永远不出现。
@@ -2428,6 +2515,26 @@
     fillYest();
     const current = () => S.qYest === state && S.qCode === q && S.page === "quote" && quoteMarketDay(q) === day;
     try {
+      /* 第 0 步：先看本地缓存。中证指数（H30269 这类）东财只给现价不给历史，
+         每次都去打接口必然失败，但缓存里明明有日K —— 先用它，一次网络都不用发。 */
+      let cached = null;
+      try {
+        const ck = await cachedKline(q, 10, 101);
+        if (ck && ck.rows && ck.rows.length >= 2) {
+          const rows = ck.rows;
+          const i = String(rows[rows.length - 1].d).slice(0, 10) === day ? rows.length - 2 : rows.length - 1;
+          if (i >= 1) {
+            const y = rows[i], pv = rows[i - 1];
+            if (pv.c > 0 && y.c > 0) cached = { date: y.d, pct: (y.c / pv.c - 1) * 100 };
+          }
+        }
+      } catch (e0) {}
+      if (cached) {
+        if (!current()) return;
+        state.result = cached;
+        state.status = "ready";
+        return;
+      }
       const result = await loadQuotePrevious(q, day);
       if (!current()) return;
       state.result = result;
@@ -2870,18 +2977,17 @@
                     lineStyle: { type: [4, 4], color: "#C2CBD9", width: 1 },
                     label: { show: false },
                     data: BASE_LINES } };
-    /* 按「当前可见的那几根」重算 Y 轴（2026-12-04 恢复）。
-       Y 轴一直钉在全量 180 根的范围上，放大到 20 根时那点波动只占四分之一高度，
-       整张图瘪在中间看起来像一条平线 —— 这就是用户说的「很瘪」。
-       折线模式只画收盘价，所以取收盘价范围；蜡烛要算影线，取 h/l。
-       上下各留 4%，最高最低不贴边被裁。 */
+    /* Y 轴固定（2026-12-09 用户定）。
+       来龙去脉：12-04 曾改成「按当前可见区间重算」，为的是放大到 20 根时不显得瘪；
+       但那带来一个副作用 —— 一缩放，y 轴上下限跟着变，K 线柱高和成交量柱高都跟着变，
+       看起来像数据在动（用户 12-09 报的就是这个）。
+       现在取当前加载的全部（180 根）的极值，缩放只改横向范围、纵向不动。
+       代价是放大后局部波动占比变小，图会显得平一些 —— 这是用户明确选的取舍。 */
     const applyYAxisForView = (s0, e0) => {
       const nK = t.rows.length;
       if (!nK) return;
-      const a2 = Math.max(0, Math.floor(s0 / 100 * (nK - 1)));
-      const b2 = Math.min(nK - 1, Math.ceil(e0 / 100 * (nK - 1)));
       let lo2 = Infinity, hi2 = -Infinity;
-      for (let j = a2; j <= b2; j++) {
+      for (let j = 0; j < nK; j++) {
         const r = t.rows[j];
         if (!r) continue;
         const vLow = kLineMode ? r.c : r.l;
@@ -3787,7 +3893,13 @@
         } else if (m !== "minute" && m !== "five" && !S.qKl[m]) {
           msg("\u52a0\u8f7d" + KLAB[m] + "\u2026");
           el.dataset.loading = "1";
-          const series = await loadKline(q, KLMT[m], KLT[m]).catch(() => null);
+          let series = await loadKline(q, KLMT[m], KLT[m]).catch(() => null);
+          /* 周/月单独取不到 → 拿日K自己聚合。日K可能来自缓存（H30269 那份），
+             所以东财断线时周/月照样能画出来。 */
+          if (!series && m !== "day") {
+            const dayK = S.qKl.day || await loadKline(q, KLMT.day, KLT.day).catch(() => null);
+            if (dayK && dayK.rows && dayK.rows.length) series = aggKline(dayK, m);
+          }
           el.dataset.loading = "";
           if (S.qGen !== gen) return;
           if (S.page !== "quote" || S.qCode !== q) return;
@@ -4663,11 +4775,39 @@
     return S.navHist[code] || [];
   }
 
+  /* 打开就自动补净值（2026-12-09）：不再需要外部每天点一次。
+     触发条件：库里最后一天不是今天（有缺口），或距上次自动跑超过 4 小时。
+     两种情况都不成立就不发请求，避免每次进 App 都打一轮接口。 */
+  const NAV_AUTO_AT = "fund.navAutoAt";
+  async function autoRefreshNav() {
+    const last = (S.pnl && S.pnl.length) ? String(S.pnl[S.pnl.length - 1][0]).slice(0, 10) : "";
+    const d = new Date();
+    const today = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    const gap = !last || last < today;
+    let at = 0;
+    try { at = Number(localStorage.getItem(NAV_AUTO_AT) || 0); } catch (e) {}
+    if (!gap && Date.now() - at < 4 * 3600 * 1000) return;
+    try { localStorage.setItem(NAV_AUTO_AT, String(Date.now())); } catch (e) {}
+    await refreshNav("silent");
+  }
+
+  function navStat(on, txt) {
+    const el = $("hRef");
+    if (!el) return;
+    el.style.display = on ? "" : "none";
+    el.dataset.busy = on ? "1" : "";
+    if (txt) el.textContent = txt;
+  }
+
   async function refreshNav(opts) {
     const list = held().filter((h) => h.kind === "fund" && h.code);
     if (!list.length) { flash("没有可刷新的基金"); return; }
     if (S.busy) return;
     S.busy = true;
+    navStat(true, "净值更新中");
+    /* 兜底：正常路径会在结尾自己收起；万一中间抛了没被接住的异常，
+       这里 2 分钟后强制收起，避免那一小块永远挂着「更新中」。 */
+    const navGuard = setTimeout(() => navStat(false), 120000);
     let ok = 0, fail = 0, fromB = 0;   // fromB：这次用了备用源（腾讯）的只数
     const raised = [];      // 本次刷新里创出历史新高的基金
     const pctMap = {};      // 只含有新净值的基金，用于记当天盈亏
@@ -4764,6 +4904,9 @@
       } catch (e) { fail++; }
     }
     S.busy = false;
+    /* 全成功就收起状态块（回到「没有这个按钮」的样子）；有失败留一个可点的重试入口 */
+    clearTimeout(navGuard);
+    navStat(fail > 0, fail > 0 ? "更新失败 · 点此重试" : "");
     S.retPct = Object.assign({}, S.retPct, allPct);
     // 分红检测：新发现的写进 div_events，数量变多就提示一次
     if (divFound.length) {
@@ -7333,7 +7476,10 @@
       (navTip ? '<span style="font-size:11px;font-weight:400;color:var(--text3)">' + esc(navTip) + "</span>" : "") +
       /* 记账入口放顶部标题行右侧：列表一长就得滚到底才能记一笔，太绕 */
       '<button class="h-ai" id="hAi" type="button">＋ 记账</button>' +
-      '<button class="h-ref" id="hRef" type="button">更新净值</button>' +
+      /* 2026-12-09：净值改成后台自动更新，这里不再放按钮，只留一个状态提示。
+         平时 display:none（不占位），跑的时候显示「净值更新中」，失败变「点此重试」。
+         class 仍是 h-ref，flex:0 0 auto 保证它贴右端，和原来按钮的位置一致。 */
+      '<span class="h-ref" id="hRef" style="display:none">净值更新中</span>' +
       "</span></div>" +
       /* 三格汇总：整块用主题橙，三格是半透明白 —— 这是这张卡片的底色，不是格子的 */
       '<div class="card sumcard" style="padding:12px">' +
@@ -7388,7 +7534,7 @@
       };
     }
     if ($("hAi")) $("hAi").onclick = () => openAiTrade();
-    if ($("hRef")) $("hRef").onclick = () => refreshNav();
+    if ($("hRef")) $("hRef").onclick = () => { if (!$("hRef").dataset.busy) refreshNav(); };
 
     Array.prototype.forEach.call(document.querySelectorAll(".bar-row[data-code]"), (r) => {
       r.onclick = () => {
@@ -10044,6 +10190,8 @@
 
       /* 「数据」整组从「我的」页搬进来：低频但偶尔要翻，收进设置更像话 */
       '<div class="sec-title">数据</div><div class="card">' +
+      '<div class="kv" id="setSrcPref" style="cursor:pointer"><span class="k">每个视图用哪个源</span>' +
+      '<span class="v" style="color:var(--text3)" id="setSrcPrefV">分时 · 五日 · 日周月K ›</span></div>' +
       '<div class="kv" id="setMxKey" style="cursor:pointer"><span class="k">行情数据源</span>' +
       '<span class="v" id="setMxKeyV" style="color:' + (S.prefs && S.prefs.mxKey ? "var(--blue);font-weight:600" : "var(--text3)") + '">' +
         (S.prefs && S.prefs.mxKey ? "已配置 ›" : "未配置 ›") + '</span></div>' +
@@ -10090,6 +10238,47 @@
     $("setShare").onclick = () => { S.page = "sharecheck"; S.shareCheckInput = ""; render(); };
     /* 行情数据源：填了东财妙想的 API Key 之后，昨日涨跌在东财拿不到时会走妙想。
        Key 只存在你自己的配置里，不进代码、不进公开仓库。 */
+    /* 每个视图单独选源（2026-12-09）：想让用户自己能试哪条路通，不用每次改代码。
+       选完立刻清掉已取的数据，下次进视图就按新源重取 —— 不做静默降级，
+       否则用户以为「东财通了」，其实偷偷走了腾讯。 */
+    if ($("setSrcPref")) $("setSrcPref").onclick = () => {
+      const 画 = () => {
+        const m = (S.prefs && S.prefs.src) || {};
+        return SRC_KINDS.map((k) => {
+          const cur = SRC_NAME[m[k.k]] ? m[k.k] : "auto";
+          return '<div class="field"><label>' + k.label + '</label><div style="display:flex;gap:6px">' +
+            k.opts.map((o) => '<span class="srcopt" data-sk="' + k.k + '" data-sv="' + o + '" ' +
+              'style="flex:1;text-align:center;padding:7px 0;border-radius:8px;font-size:12.5px;' +
+              'cursor:pointer;user-select:none;background:' + (cur === o ? "var(--blue)" : "#F3F5F8") +
+              ';color:' + (cur === o ? "#fff" : "var(--text2)") + '">' + SRC_NAME[o] + '</span>').join("") +
+            '</div></div>';
+        }).join("");
+      };
+      const open = () => {
+        openSheet(
+          '<div class="sheet-h">每个视图用哪个源</div>' +
+          '<div style="padding:0 16px 4px">' + 画() + '</div>' +
+          '<div class="mini-note" style="margin:-4px 0 12px">' +
+            '自动 = 腾讯 → 东财 → 缓存依次试；选了具体源就只用它，取不到会如实报错，不会偷偷换源。</div>' +
+          '<button class="btn btn-primary btn-block" id="srcDone">完成</button>'
+        );
+        document.querySelectorAll(".srcopt").forEach((el) => {
+          el.onclick = async () => {
+            const next = Object.assign({}, S.prefs || {});
+            next.src = Object.assign({}, next.src || {});
+            next.src[el.dataset.sk] = el.dataset.sv;
+            try { await savePrefs(next); } catch (e) {}
+            /* 清掉已取的数据，下次进视图按新源重取 */
+            S.qTrend = null; S.qFive = null; S.qKl = { day: null, week: null, month: null };
+            S.qYest = null; S.qYestKl = null;
+            open();
+          };
+        });
+        $("srcDone").onclick = () => { closeSheet(); render(); };
+      };
+      open();
+    };
+
     if ($("setMxKey")) $("setMxKey").onclick = () => {
       const cur = (S.prefs && S.prefs.mxKey) || "";
       openSheet(

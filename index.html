@@ -9,10 +9,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="持仓管家">
 <title>持仓管家</title>
-<link rel="manifest" href="manifest.json?v=2.10.310" crossorigin="use-credentials">
-<link rel="icon" href="assets/icon-192.png?v=2.10.310">
-<link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=2.10.310">
-<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=2.10.310">
+<link rel="manifest" href="manifest.json?v=2.10.316" crossorigin="use-credentials">
+<link rel="icon" href="assets/icon-192.png?v=2.10.316">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=2.10.316">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=2.10.316">
 <!-- 首屏关键样式：内联一份，封面不用等 app.css 就能画出来。
      以前 app.css 是阻塞渲染的，下载那几百毫秒里屏幕一直是白的，
      看起来就是「先全白 → 再出封面」。这份内联样式先顶上，app.css 到了再覆盖。 -->
@@ -33,9 +33,9 @@ body{margin:0;min-height:100%;background:#C24A18}
 </style>
 <!-- app.css 改成预加载 + 到货再套上：拿到之前封面已经在屏幕上了，不再白屏。
      万一 rel 改写没生效（老 WebView），下面那段 1 秒兜底会硬套上。 -->
-<link rel="preload" as="style" data-appcss href="app.css?v=2.10.310"
+<link rel="preload" as="style" data-appcss href="app.css?v=2.10.316"
       onload="this.onload=null;this.rel='stylesheet';document.documentElement.setAttribute('data-css','1')">
-<noscript><link rel="stylesheet" href="app.css?v=2.10.310"></noscript>
+<noscript><link rel="stylesheet" href="app.css?v=2.10.316"></noscript>
 <script>
 setTimeout(function () {
   var l = document.querySelector("link[data-appcss]");
@@ -151,8 +151,8 @@ setTimeout(function () {
 <div class="toast" id="toast"></div>
 
 <script src="vendor/workbuddy-cloud-sdk.js"></script>
-<script src="config.js?v=2.10.310"></script>
-<script src="cloud.js?v=2.10.310"></script>
-<script src="app.js?v=2.10.310"></script>
+<script src="config.js?v=2.10.316"></script>
+<script src="cloud.js?v=2.10.316"></script>
+<script src="app.js?v=2.10.316"></script>
 </body>
 </html>
