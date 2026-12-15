@@ -166,8 +166,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.340";
-  const APP_BUILD = "2.10.340";
+  const APP_VER = "v2.10.341";
+  const APP_BUILD = "2.10.341";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -6364,15 +6364,15 @@
     if (!h || h.kind === "cash" || String(h.code) === "CASH") return null;
     const key = allocKey(h);
     const d = allocData(activeTierKey());
-    const leaf = (d.leaves || []).find((x) => x.key === key);
-    const grp = (d.groups || []).find((g) => g.key === key ||
-      (g.kids || []).some((k) => k.key === key));
+    const grp = d.groups.find((g) => g.key === key || g.kids.some((k) => k.key === key));
+    const leaf = d.leaves.find((x) => x.key === key) || (grp && grp.kids.find((k) => k.key === key));
     const tgt = leaf ? Number(leaf.tgt) || 0 : 0;
     const mv = leaf ? Number(leaf.mv) || 0 : 0;
     const cur = d.pctOf(mv);
     return {
       key: key,
-      found: !!leaf,                    // 归到树里的子类才谈得上占比
+      found: !!leaf,
+      unset: !!leaf && leaf.tgt == null,
       big: grp && grp.key !== key ? grp.label : "",
       small: (leaf && leaf.label) || key,
       cur: cur, tgt: tgt, dev: cur - tgt,
@@ -6402,15 +6402,52 @@
   function subTgts(key) {
     return (S.prefs && S.prefs.subTargets && S.prefs.subTargets[key]) || {};
   }
-  /* 用户自定义的分类布局：kids = 各大类下自建的子类，fund = 每只基金被指到的子类 key。
-     没写的部分一律走自动规则（allocKey 的名字匹配 + subOf 的细分）。 */
+  /* 旧设置只含 kids 和 fund；自建大类与内置大类分开保存。 */
   function catCfg() {
     const c = (S.prefs && S.prefs.catCfg) || {};
-    return { kids: c.kids || {}, fund: c.fund || {} };
+    return { groups: Array.isArray(c.groups) ? c.groups : [], kids: c.kids || {}, fund: c.fund || {} };
   }
-  async function catCfgSave(patch) {
-    const next = Object.assign({ kids: {}, fund: {} }, catCfg(), patch);
-    await savePrefs(Object.assign({}, S.prefs, { catCfg: next }));
+  function allocTree(cfg) {
+    return ALLOC_TREE.concat((cfg || catCfg()).groups.map((name) => ({
+      key: name, label: name, custom: true
+    })));
+  }
+  function catNameError(name, parent) {
+    if (!name) return "请填写分类名称";
+    if (name.length > 12) return "分类名称最多 12 个字";
+    // 分类名同时也是设置键。中点与竖线是已有的父子和操作分隔符。
+    if (/[·|<>"'\x00-\x1f]/.test(name) || name in Object.prototype) return "请换个名称，避免分隔符或特殊字符";
+    const same = (s) => String(s).replace(/\s+/g, "").toLowerCase() === name.replace(/\s+/g, "").toLowerCase();
+    if (parent) {
+      if (parent.kids.some((k) => same(k.label) || same(k.key))) return "这个大类下已有同名子类";
+    } else {
+      if (["全部", "其他", "其他（未归类）", "未归类", "CASH"].some(same) ||
+          allocTree().some((g) => same(g.key) || same(g.label) ||
+            (g.kids || []).some((k) => same(k.key) || same(k.label)))) return "已有同名分类或系统保留名称";
+    }
+    return "";
+  }
+  // 归类后的持仓和资产明细共用大类键，避免手动归类后仍按原市场显示。
+  function catParent(key) {
+    const parent = ALLOC_TREE.find((g) => g.kids && g.kids.some((k) => k.key === key));
+    return parent ? parent.key : key.split("·")[0];
+  }
+  function catDisplayOrder() {
+    const keys = ["灵活储蓄", "美股", "全球", "A股", "日股", "港股", "债券", "黄金"].concat(catCfg().groups);
+    const order = catOrder().groups.filter((k) => keys.includes(k));
+    return order.concat(keys.filter((k) => !order.includes(k)));
+  }
+  async function catCfgSave(patch, other) {
+    const before = S.prefs;
+    const next = Object.assign({}, before, other, { catCfg: Object.assign({}, catCfg(), patch) });
+    try {
+      await savePrefs(next);
+      return true;
+    } catch (e) {
+      if (S.prefs === next) S.prefs = before;
+      flash("分类保存失败，请稍后重试");
+      return false;
+    }
   }
   /* 手动排序：groups = 大类顺序，kids = 每个大类里子类的顺序（都是 key 数组，没列到的排后面） */
   function catOrder() {
@@ -6448,12 +6485,12 @@
     /* 每个大类的子类 = 内置（ALLOC_TREE 写死的）+ 用户自建（设置→「指数分类」）+ 自动细分。
        手动指派过的基金，allocKey 直接返回子类 key，所以不会掉进「自动细分」那一桶。
        用户自建的子类名撞上自动细分的名字时，key 相同 → 合并成一行，这正是想要的。 */
-    ALLOC_TREE.forEach((g) => {
+    allocTree(cfg).forEach((g) => {
       const builtin = g.kids ? g.kids.map((c) => ({ key: c.key, label: c.label, tgt: tgtOf(c.key) })) : [];
       const user = ((cfg.kids || {})[g.key] || []).map((k) => ({ key: k.key, label: k.label, user: true }));
       const autoMv = {}, autoCodes = {};
       held().forEach((h) => {
-        if (allocKey(h) !== g.key) return;            // 已经指到某个子类的，不算进自动细分
+        if (g.custom || allocKey(h) !== g.key) return;            // 已经指到某个子类的，不算进自动细分
         const n = subOf(h);
         if (n) {
           autoMv[n] = (autoMv[n] || 0) + val(h);
@@ -6480,7 +6517,7 @@
         /* 有内置子类的大类（美股 / A股 / 债券）：自建子类也是正式成员，目标存在 targets 里、算进 100%；
            没有内置子类的大类（日股 / 港股 / 黄金 / 全球）：子类是可选拆分，目标存在 subTargets 里 */
         const extra = !builtin.length;
-        let tgt = d.tgt;
+        let tgt = d.user && !extra ? tgtOf(k) : d.tgt;
         if (extra) tgt = (saved[d.label] == null) ? null : Number(saved[d.label]) || 0;
         return {
           key: k, label: d.label,
@@ -6492,17 +6529,16 @@
       /* 子类顺序：手动拖过的优先，其余按内置/自建/自动的原有先后 */
       kids.sort((a, b) => ordIdx(ord.kids[g.key], a.key) - ordIdx(ord.kids[g.key], b.key));
       const liveN = kids.filter((k) => k.mv > 0.005).length;
-      /* 用户自己建的子类里只要有基金，就拆 —— 那是他明确要的分层，一个也照拆 */
-      const userLive = kids.some((k) => k.user && k.mv > 0.005);
-
-      if (builtin.length || liveN >= 2 || userLive) {
+      // 空的自建子类也要能归类、排序和填目标，配置展示仍只列实际持仓。
+      if (builtin.length || liveN >= 2 || user.length) {
         /* 加上「直接指到大类本身」的那部分，免得钱在配置页凭空消失 */
-        const gmv = kids.reduce((a, k) => a + k.mv, 0) + (mv[g.key] || 0);
+        // 自动拆分的基金原本已计入大类，不能再叠加一次。
+        const gmv = (mv[g.key] || 0) + kids.reduce((a, k) => a + (mv[k.key] || 0), 0);
         const own = Number(targets[g.key]) || 0;
         groups.push({
           key: g.key, label: g.label, isGroup: true, kids: kids,
           mv: gmv,
-          codes: kids.reduce((a, k) => a.concat(k.codes || []), []).concat(codesOf[g.key] || []),
+          codes: kids.reduce((a, k) => a.concat(codesOf[k.key] || []), codesOf[g.key] || []),
           /* 大类自己的目标优先（日股 10%）；没设过就按子类相加（美股 / A股 / 债券） */
           tgt: own > 0 ? own : kids.reduce((a, k) => a + (Number(k.tgt) || 0), 0),
           keys: [g.key].concat(kids.map((k) => k.key))
@@ -6582,7 +6618,7 @@
     groups.forEach((g) => {
       /* 写死子类的（美股 / A股 / 债券）按子类算；自动细分的还是按大类算 ——
          细分的目标是可选的拆分，不能拿它去算「待补 / 待减」，否则没设比例时全是窟窿 */
-      if (g.kids.length && !g.kids[0].auto) g.kids.forEach((k) => leaves.push(k));
+      if (ALLOC_TREE.some((x) => x.key === g.key && x.kids)) g.kids.forEach((k) => leaves.push(k));
       else leaves.push({ key: g.key, label: g.label, mv: g.mv, tgt: g.tgt });
     });
 
@@ -6633,11 +6669,11 @@
       const rows = [];
       const addRow = (label, tgt, amt, kid) =>
         rows.push('<div class="mp-row' + (kid ? " kid" : "") + '">' +
-          '<span class="mp-k">' + (kid ? "↳ " : "") + label + "</span>" +
+          '<span class="mp-k">' + (kid ? "↳ " : "") + esc(label) + "</span>" +
           '<span class="mp-p">' + tgt.toFixed(0) + "%</span>" +
           '<span class="mp-a">' + (left > 0 ? money(amt) : "—") + "</span></div>");
 
-      ALLOC_TREE.forEach((g) => {
+      allocTree().forEach((g) => {
         if (g.kids) {
           let gTgt = 0;
           g.kids.forEach((c) => { gTgt += Number(targets[c.key]) || 0; });
@@ -6751,7 +6787,7 @@
       /* 有市值却没目标的格子，金额那格不显示「超出 X」——
          那样它混在正常行里看不出是缺配置，还会悄悄推高「待减仓」。
          改成一句可点的引导：未归类 → 指数分类，没目标 → 修改比例。 */
-      const isOther = /未归类/.test(String(label));
+      const isOther = label === "其他（未归类）";
       /* 大类行不给这个提示（有子类的话看子类就够，两行都提示反而吵）。
          自动细分（日股→日本主动 这种）没设目标是正常的，不催；用户自己建的子类要催。 */
       const noTgt = !isOther && !opt.foldKey && !(Number(tgt) > 0) &&
@@ -6842,7 +6878,7 @@
       const gc = pctOf(g.mv);
       const kids = g.kids.filter(heldLeaf);
       /* 大类金额只累加「确实买了」的子类，否则会对不上下面列出来的行 */
-      const gAmt = g.kids.length
+      const gAmt = g.kids.length && !catCfg().groups.includes(g.key)
         ? kids.reduce((a2, k) => a2 + amountOf(k), 0)
         : amountOf(g);
       const folded = folds.has(g.key);
@@ -6977,7 +7013,7 @@
     $("view").innerHTML =
       '<div class="card" style="padding:2px 16px">' +
       '<div class="kv" id="cmEdit" style="cursor:pointer"><span class="k">编辑分类<span class="sub2">' +
-      "给大类加子类、把基金指到某个子类</span></span>" +
+      "添加大类和子类，调整基金归属</span></span>" +
       '<span class="v" style="color:var(--text3)">›</span></div>' +
       '<div class="kv" id="cmOrd" style="cursor:pointer"><span class="k">分类排序<span class="sub2">' +
       "调整大类、子类的前后顺序</span></span>" +
@@ -6988,23 +7024,22 @@
   }
 
   /* ---------- 指数分类（设置 → 工具） ----------
-     配置页那套「大类 › 子类」在这里可编辑：给某个大类加子类、把某只基金指到某个子类。
+     自建大类可直接接收基金，也可继续添加子类。
      没指过的继续按名字自动归类；自建子类的比例默认未设，到「修改比例」里填。 */
   function renderCatEditPage() {
     const d = allocData(activeTierKey());
     const cfg = catCfg();
-    const cnt = (key) => held().filter((h) => h.kind !== "cash" && allocKey(h) === key).length;
-
     const glist = d.groups.filter((g) => g.key !== "其他");
     let body = "";
     glist.forEach((g) => {
       if (g.key === "灵活储蓄") return;
-      const builtin = ((ALLOC_TREE.find((x) => x.key === g.key) || {}).kids || []).map((c) => c.key);
-      body += '<div class="sec-title">' + esc(g.label) + "</div>" +
+      const empty = cfg.groups.includes(g.key) && !g.kids.length && !Object.values(cfg.fund).includes(g.key);
+      body += '<div class="sec-title cat-heading" id="catHeading_' + esc(g.key) + '"><span>' + esc(g.label) + "</span>" +
+        (empty ? '<button type="button" class="cdel" data-del-group="' + esc(g.key) + '">删除大类</button>' : "") + "</div>" +
         '<div class="card" style="padding:2px 16px 2px">';
       g.kids.forEach((k) => {
-        const isUser = builtin.indexOf(k.key) < 0;
-        const n = cnt(k.key);
+        const isUser = k.user && !Object.values(cfg.fund).includes(k.key);
+        const n = k.codes.length;
         body += '<div class="kv"><span class="k" style="font-size:13px">' + esc(k.label) + "</span>" +
           '<span class="v" style="display:flex;align-items:center;gap:10px">' +
           '<span style="color:var(--text3)">' + n + " 只</span>" +
@@ -7029,16 +7064,45 @@
     });
 
     $("view").innerHTML =
-      '<div class="mini-note" style="margin:0 0 4px">这里改的是<b>配置页的分层</b>：给大类加子类、把基金指到某个子类。' +
-      "要调整先后顺序，去「分类排序」。</div>" +
+      '<div class="cat-create"><div class="mini-note">可直接把基金归到自建大类，也可添加子类。<br>调整顺序请到「分类排序」。</div>' +
+      '<button id="catAddGroup" type="button">＋ 添加大类</button></div>' +
       body +
       '<div class="sec-title">基金归类</div>' +
       '<div class="card" style="padding:2px 16px">' + (flist || '<div class="empty">还没有持仓</div>') + "</div>" +
-      '<div class="mini-note" style="margin-top:10px">自建子类的目标比例默认<b>未设</b>，' +
-      "到「配置 → 修改比例」里填；有内置子类的大类（美股 / A股 / 债券）填了会算进 100% 合计。</div>";
+      '<div class="mini-note" style="margin-top:10px">新分类的比例可在「配置 → 修改比例」中设置。</div>';
 
+    $("catAddGroup").onclick = () => openAddCategory(null);
+    document.querySelectorAll("[data-del-group]").forEach((btn) => {
+      btn.onclick = async () => {
+        const key = btn.dataset.delGroup;
+        const c = catCfg();
+        if (!c.groups.includes(key) || (c.kids[key] || []).length || Object.values(c.fund).includes(key)) return;
+        if (Object.values(S.prefs.targetTiers || {}).some((t) => Number(t[key]) > 0)) {
+          flash("请先在「修改比例」中把这个大类的目标调为 0");
+          return;
+        }
+        if (!confirm("删除空大类「" + key + "」？")) return;
+        const order = catOrder();
+        const kids = Object.assign({}, order.kids);
+        delete kids[key];
+        const clean = (tiers) => {
+          const copy = {};
+          Object.keys(tiers || {}).forEach((t) => {
+            copy[t] = Object.assign({}, tiers[t]);
+            delete copy[t][key];
+          });
+          return copy;
+        };
+        if (!await catCfgSave({ groups: c.groups.filter((k) => k !== key) }, {
+          catOrder: { groups: order.groups.filter((k) => k !== key), kids: kids },
+          targetTiers: clean(S.prefs.targetTiers), subTargets: clean(S.prefs.subTargets)
+        })) return;
+        render();
+        flash("已删除空大类");
+      };
+    });
     /* 删子类：只有自建的能删，且名下不能还有基金 */
-    document.querySelectorAll(".cdel").forEach((b) => {
+    document.querySelectorAll(".cdel[data-del]").forEach((b) => {
       b.onclick = async (e) => {
         e.stopPropagation();
         const p = String(b.dataset.del || "").split("|");
@@ -7048,38 +7112,14 @@
         const kids = Object.assign({}, cfg.kids);
         kids[gkey] = (kids[gkey] || []).filter((k) => k.key !== key);
         if (!kids[gkey].length) delete kids[gkey];
-        await catCfgSave({ kids: kids });
+        if (!await catCfgSave({ kids: kids })) return;
         render();
         flash("已删除");
       };
     });
-    /* 新增子类 */
-    ALLOC_TREE.forEach((g) => {
+    glist.forEach((g) => {
       const btn = $("add_" + g.key);
-      if (!btn) return;
-      btn.onclick = () => {
-        openSheet(
-          '<div class="sheet-head"><h3>新建子类</h3><button class="icon-btn" id="shClose">✕</button></div>' +
-          '<div class="mini-note" style="margin:0 0 10px">建在「' + esc(g.label) + '」下面。</div>' +
-          '<div class="field"><label>子类名称</label>' +
-          '<input id="catName" placeholder="例：道琼斯" maxlength="12" autocomplete="off"></div>' +
-          '<button class="btn btn-primary btn-block" id="catAddOk">添加</button>'
-        );
-        $("shClose").onclick = closeSheet;
-        $("catAddOk").onclick = async () => {
-          const nm = String($("catName").value || "").trim();
-          if (!nm) { flash("先填个名字"); return; }
-          const cur = Object.assign({}, cfg.kids);
-          const arr = (cur[g.key] || []).slice();
-          if (arr.some((k) => k.label === nm)) { flash("已经有一个叫「" + nm + "」的了"); return; }
-          arr.push({ key: g.key + "·" + nm, label: nm });
-          cur[g.key] = arr;
-          await catCfgSave({ kids: cur });
-          closeSheet();
-          render();
-          flash("已添加「" + nm + "」，可以在下面把基金指过去");
-        };
-      };
+      if (btn) btn.onclick = () => openAddCategory(g);
     });
     /* 给某只基金指定子类 */
     document.querySelectorAll("[data-pick]").forEach((row) => {
@@ -7087,13 +7127,48 @@
     });
   }
 
+  function openAddCategory(parent) {
+    const kind = parent ? "子类" : "大类";
+    openSheet(
+      '<div class="sheet-head"><h3>添加' + kind + '</h3><button class="icon-btn" id="shClose">✕</button></div>' +
+      (parent ? '<div class="mini-note" style="margin:0 0 10px">建在「' + esc(parent.label) + '」下面。</div>' : "") +
+      '<div class="field"><label for="catName">' + kind + '名称</label>' +
+      '<input id="catName" placeholder="' + (parent ? "例：道琼斯" : "例：欧洲股市") + '" maxlength="12" autocomplete="off"></div>' +
+      '<button class="btn btn-primary btn-block" id="catAddOk">添加</button>'
+    );
+    const field = $("catName"), btn = $("catAddOk");
+    $("shClose").onclick = closeSheet;
+    btn.onclick = async () => {
+      const name = field.value.trim();
+      const error = catNameError(name, parent);
+      if (error) { flash(error); field.focus(); return; }
+      const cfg = catCfg(), patch = {};
+      if (parent) {
+        const key = parent.key;
+        patch.kids = Object.assign({}, cfg.kids);
+        patch.kids[key] = (cfg.kids[key] || []).concat({ key: key + "·" + name, label: name });
+      } else {
+        patch.groups = cfg.groups.concat(name);
+      }
+      btn.disabled = true;
+      const ok = await catCfgSave(patch);
+      btn.disabled = false;
+      if (!ok || field !== $("catName")) return;
+      closeSheet();
+      render();
+      const header = $("catHeading_" + (parent ? parent.key : name));
+      if (header) header.scrollIntoView({ block: "center" });
+      flash("已添加「" + name + "」");
+    };
+    field.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) btn.click(); };
+    field.focus();
+  }
+
   /* ---------- 分类排序（设置 → 工具） ----------
      只负责先后：大类怎么排、每个大类里的子类怎么排。拖动方式和「底部导航顺序」一致。 */
   function renderCatOrderPage() {
     const d = allocData(activeTierKey());
     const glist = d.groups.filter((g) => g.key !== "其他");
-    const cnt = (key) => held().filter((h) => h.kind !== "cash" && allocKey(h) === key).length;
-
     let gord = "";
     glist.forEach((g, i) => {
       gord += '<div class="ord-row" data-k="' + esc(g.key) + '">' +
@@ -7111,7 +7186,7 @@
         body += '<div class="ord-row" data-k="' + esc(k.key) + '">' +
           '<span class="ord-handle">⋮⋮</span>' +
           '<span class="ord-name" style="font-size:13px">' + esc(k.label) + "</span>" +
-          '<span class="ord-cnt">' + cnt(k.key) + " 只</span></div>";
+          '<span class="ord-cnt">' + k.codes.length + " 只</span></div>";
       });
       body += "</div></div>";
     });
@@ -7150,15 +7225,21 @@
   function openCatPick(code) {
     const d = allocData(activeTierKey());
     const cur = (catCfg().fund || {})[code] || "";
-    let html = '<div class="sheet-head"><h3>归到哪个子类</h3>' +
+    let html = '<div class="sheet-head"><h3>选择基金分类</h3>' +
       '<button class="icon-btn" id="shClose">✕</button></div>' +
       '<div class="mini-note" style="margin:0 0 6px">选完立刻生效；「按名字自动」会清掉手动指定。</div>';
     d.groups.forEach((g) => {
       if (g.key === "灵活储蓄") return;
       /* 没拆出来的细分也列（日经225 这种），标个「细分」和真子类区分开 */
       const cand = subCandidates(g.key).filter((c) => !g.kids.some((k) => k.key === c.key));
-      if (!g.kids.length && !cand.length) return;
+      const custom = catCfg().groups.includes(g.key);
+      if (!custom && !g.kids.length && !cand.length) return;
       html += '<div class="cp-g">' + esc(g.label) + "</div>";
+      if (custom) {
+        html += '<div class="cp-i' + (cur === g.key ? " on" : "") + '" data-k="' + esc(g.key) + '">' +
+          "<span>" + esc(g.label) + ' <em class="cp-tag">大类</em></span>' +
+          (cur === g.key ? "<b>✓</b>" : "") + "</div>";
+      }
       g.kids.forEach((k) => {
         html += '<div class="cp-i' + (cur === k.key ? " on" : "") + '" data-k="' + esc(k.key) + '">' +
           "<span>" + esc(k.label) + "</span>" + (cur === k.key ? "<b>✓</b>" : "") + "</div>";
@@ -7190,7 +7271,7 @@
             patch.kids = kids;
           }
         }
-        await catCfgSave(patch);
+        if (!await catCfgSave(patch)) return;
         closeSheet();
         render();
         flash(k ? "已指到「" + k.split("·").pop() + "」" : "已改回按名字自动归类");
@@ -7217,8 +7298,9 @@
     let form = "";
     const subsNow = subTgts(key);
     /* 顺序跟「设置 → 指数分类」里排的一致；「其他（未归类）」不在这里列 */
+    const tree = allocTree();
     dNow.groups.forEach((gg) => {
-      const g = ALLOC_TREE.find((x) => x.key === gg.key);
+      const g = tree.find((x) => x.key === gg.key);
       if (!g) return;
       if (g.kids) {
         form += '<div class="tghead">' + esc(g.label) + "</div>";
@@ -7250,8 +7332,8 @@
 
     $("view").innerHTML =
       '<div class="mini-note" style="margin:0 0 10px">正在改<b>' + tier.label + "</b>（" + tier.range +
-      "）的目标。只填小类，大类（美股 / A股 / 债券）等于子类相加，不用填。" +
-      "日股 / 港股 / 黄金 / 全球这几类可以再往下拆成细分（留空就是整类算一起）。现在合计 <b id=\"tgSum\">0</b>%（不是 100% 也行，保存时按比例折算成 100%）。</div>" +
+      "）的目标。美股、A股和债券的比例由子类相加。" +
+      "自建大类和日股、港股、黄金、全球可以填写大类比例，再拆分到子类（留空就是整类算一起）。现在合计 <b id=\"tgSum\">0</b>%（不是 100% 也行，保存时按比例折算成 100%）。</div>" +
       '<div class="card tgcard">' + form + "</div>" +
       '<div class="err" id="tgErr"></div>' +
       '<button class="btn btn-primary btn-block" id="tgSave" style="margin-top:14px">保存</button>' +
@@ -7476,37 +7558,37 @@
       : sm.by === "cost" ? o.cost : o.val);
     const byMetric = (a, b) => (metricOf(a) - metricOf(b)) * sm.k;
 
-    /* 按配置页那棵树组装：大类 → 子类 → 基金。日股/港股/黄金没有子类，直接挂基金 */
+    /* 配置页的分组用于筛选。自建大类同时接收直属基金和子类中的基金。 */
     const groups = [];
-    ALLOC_TREE.forEach((g) => {
+    const layout = catCfg();
+    allocTree(layout).forEach((g) => {
       if (g.key === "灵活储蓄") return;
       const pick = (k) => funds.filter((h) => allocKey(h) === k).map(mkItem);
       if (g.kids) {
         const kids = [];
-        g.kids.forEach((k) => {
+        g.kids.concat(layout.kids[g.key] || []).forEach((k) => {
           const items = pick(k.key);
           if (items.length) kids.push(Object.assign({ key: k.key, label: k.label, items: items }, sumOf(items)));
         });
         const others = pick(g.key + "·其他");
-        if (others.length) kids.push(Object.assign({ key: g.key + "·其他", label: "其他", items: others }, sumOf(others)));
+        if (others.length && !kids.some((k) => k.key === g.key + "·其他")) kids.push(Object.assign({ key: g.key + "·其他", label: "其他", items: others }, sumOf(others)));
         if (!kids.length) return;
         kids.sort(byMetric);
         groups.push(Object.assign({ key: g.key, label: g.label, kids: kids }, sumOf(kids)));
       } else {
-        const items = pick(g.key);
+        const items = funds.filter((h) => catParent(allocKey(h)) === g.key).map(mkItem);
         if (!items.length) return;
         items.sort(byMetric);
         groups.push(Object.assign({ key: g.key, label: g.label, items: items }, sumOf(items)));
       }
     });
-    // 大类顺序固定：美股 / A股 / 日股 / 港股 / 债券 / 黄金（不随排序指标变化）
-    const CAT_ORDER = ["美股", "全球", "A股", "日股", "港股", "债券", "黄金"];
+    const CAT_ORDER = catDisplayOrder();
     groups.sort((a, b) => {
       const ia = CAT_ORDER.indexOf(a.key), ib = CAT_ORDER.indexOf(b.key);
       return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
     });
 
-    // 分类胶囊：只列有持仓的大类，顺序按 ALLOC_TREE
+    // 只列有持仓的大类，显示顺序与资产明细一致。
     let cur = S.holdCat || "全部";
     if (cur !== "全部" && !groups.some((g) => g.key === cur)) cur = "全部";
 
@@ -7586,7 +7668,15 @@
        推荐值取当前档位（按灵活储蓄余额自动选档）的目标比例 */
     const pctOf = (o) => (allVal > 0 ? (Number(o.val) || 0) / allVal * 100 : 0);
     const tgtMap = tierTargets(activeTierKey());
-    const tgtOf = (o) => (o.h ? Number(tgtMap[allocKey(o.h)]) || 0 : 0);
+    const tgtOf = (o) => {
+      if (!o.h) return 0;
+      const key = allocKey(o.h), parent = catParent(key);
+      if (layout.groups.includes(parent) && key !== parent) {
+        const split = subTgts(activeTierKey())[parent] || {};
+        return Number(split[key.slice(parent.length + 1)]) || 0;
+      }
+      return Number(tgtMap[key]) || 0;
+    };
     const pctCell = (o) => {
       const tg = tgtOf(o);
       return '<div class="bar-pct">' +
@@ -8273,8 +8363,9 @@
         '<span class="fa-small">' + esc(a.small) + "</span></div>" +
         '<div class="fa-r">' + (a.found
           ? '<span class="fa-pct"><b>' + a.cur.toFixed(1) + "%</b>" +
-            '<i> / ' + a.tgt.toFixed(1) + "%</i></span>" +
-            '<span class="fa-amt" style="color:' + tone + '">' + amt + "</span>"
+            (a.unset ? '</span><span class="fa-amt" style="color:var(--text3)">未设目标</span>'
+              : '<i> / ' + a.tgt.toFixed(1) + "%</i></span>" +
+                '<span class="fa-amt" style="color:' + tone + '">' + amt + "</span>")
           : '<span class="fa-amt" style="color:var(--text3)">未归入配置</span>') +
         "</div></div>";
     })();
@@ -13715,11 +13806,11 @@
 
     /* 资产明细：按分类汇总市值 + 当日盈亏（和持仓页同一口径） */
     const dayPnlOf = lastDayPnl();
-    /* 顺序和持仓页的分类胶囊一致：美股 / 全球 / A股 / 日股 / 港股 / 债券 / 黄金。
-       这里的 key 直接当 S.holdCat 用，点格子就跳到持仓页按该分类筛好 */
-    const CAT_ORDER = ["灵活储蓄", "美股", "全球", "A股", "日股", "港股", "债券", "黄金"];
+    const CAT_ORDER = catDisplayOrder();
+    const assigned = catCfg().fund;
     const catOf = (h) => {
       if (h.kind === "cash") return "灵活储蓄";
+      if (assigned[h.code]) return catParent(allocKey(h));
       const c = String(h.category || "");
       if (/全球/.test(c)) return "全球";
       if (/纳指|标普|美股/.test(c)) return "美股";
@@ -13821,7 +13912,7 @@
           (Math.abs(v) < 0.005 ? "var(--text3)" : toneColor(v)) + '">' +
           (v > 0 ? "+" : "") + n2(v) + "</b>";
         return '<div class="measset-i' + (go ? " go" : "") + '" data-cat="' + esc(k) + '">' +
-          '<div class="md-l"><div class="n">' + k + "</div>" +
+          '<div class="md-l"><div class="n">' + esc(k) + "</div>" +
           '<div class="v num">' + MV(o.mv) + "</div></div>" +
           '<div class="md-r">' +
           /* 上方一行放单日（跟「昨日收益」同逻辑），下方一行放累计 —— 和页面上方那张卡的顺序一致 */
@@ -14348,7 +14439,7 @@
        中证银行，债券拆成固收+ / 纯债 —— 子类才是你真正下单的那一格，大类只是汇总。 */
     const leaves = [];
     (ad.groups || []).forEach((g) => {
-      if (g.kids && g.kids.length) {
+      if (g.kids && g.kids.length && !catCfg().groups.includes(g.key)) {
         g.kids.forEach((k) => leaves.push({ key: k.key, label: k.label, mv: k.mv, tgt: Number(k.tgt) || 0 }));
       } else {
         leaves.push({ key: g.key, label: g.label, mv: g.mv, tgt: Number(g.tgt) || 0 });
@@ -14366,8 +14457,9 @@
       baseTxs.forEach((t) => {
         const h = S.holdings.find((x) => String(x.code) === String(t.code));
         if (!h) return;
-        const k = allocKey(h);
-        if (!k) return;
+        const key = allocKey(h);
+        if (!key) return;
+        const k = catCfg().groups.includes(catParent(key)) ? catParent(key) : key;
         const amt = (Number(t.amount) || 0) + (t.trade_type === "买入" ? Number(t.fee) || 0 : -(Number(t.fee) || 0));
         if (t.trade_type === "买入") buyBy[k] = (buyBy[k] || 0) + amt;
         if (t.trade_type === "卖出") sellBy[k] = (sellBy[k] || 0) + amt;
@@ -18014,6 +18106,7 @@
     ["信息页", "公告提醒、分红待确认、每日复盘、再平衡提示；点开看原文"],
     ["我的页", "总资产、今日与累计收益、资产明细、三列快捷入口（交易记录 / 收益走势 / 清仓分析）"],
     ["配置页", "从「我的 → 资产明细 → 查看配置」进：每行灰条是目标、彩条是实际，右列是偏离"],
+    ["添加大类或子类", "我的 → 右上角设置 → 工具 → 指数分类 → 编辑分类。点「添加大类」，也可在各大类下添加子类，再到下方「基金归类」选择归属。"],
     ["改目标比例", "配置页标题右侧「修改比例」；比例按灵活储蓄自动分三档（1 万以下 / 1~10 万 / 10 万以上）"],
     ["三个收益页的区别", "「收益走势」看曲线；「收益分析」是月度年度复盘；「累计收益」是总账（赚了多少、胜率、回撤）"],
     ["止盈线 / 加仓线", "设置 → 工具，逐只可改；不想被提醒就把那只关掉"],
@@ -18024,7 +18117,7 @@
     ["净值什么时候更新", "每次打开 App 自动拉一次，标题栏会显示「净值 21:30」这样的时间；没到净值日的还是昨天的数"],
     ["今日收益显示 0 或待更新", "净值还没出来（QDII 常晚一天），不是没赚也没亏"],
     ["持仓和支付宝对不上", "先看「流水对账」和「份额核对」。本 App 以交易流水为准，持仓是算出来的"],
-    ["客服", "「我的」页右上角耳机图标，能问持仓、行情、收益，也能问上面这些操作"]
+    ["客服", "「我的」页右上角设置左侧的耳机图标，能问持仓、行情、收益，也能问上面这些操作"]
   ];
 
   const CHAT_SYS =

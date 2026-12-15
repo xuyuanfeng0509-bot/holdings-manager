@@ -578,9 +578,8 @@ body{overscroll-behavior-y:contain}
 /* 「我的」页顶栏：标题让位，头像+账号贴最左，齿轮贴最右。
    高度不用另外补偿 —— h1 的 34px 行高和齿轮按钮一样高，隐藏后顶栏还是 58px */
 .topbar-in.me-head h1{display:none}
-.topbar-in.me-head .top-me{order:-1}
-/* 两个元素分居两端：比 margin-left:auto 稳，不依赖容器剩余宽度怎么算 */
-.topbar-in.me-head{justify-content:space-between}
+.topbar-in.me-head .top-me{order:-1;min-width:0;flex-shrink:1;margin-right:auto}
+.topbar-in.me-head{gap:8px}
 #pageTitle.qtitle{
   /* 绝对定位的包含块是 padding box（含 padding），所以 top:0 会跑到状态栏那条上边去，
      标题就比返回箭头高一截。这里直接把上下内边距写进来，只覆盖按钮所在的那一行。 */
@@ -1492,6 +1491,13 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .tgedit.kid2 input{width:62px;height:30px;font-size:12.5px}
 
 /* ---------- 指数分类页 ---------- */
+.cat-create{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.cat-create .mini-note{flex:1;margin:0;line-height:1.5}
+.cat-create button{flex:none;border:0;border-radius:10px;padding:10px 13px;background:var(--blue);
+  color:#fff;font:inherit;font-size:13px;font-weight:500;cursor:pointer}
+.cat-create button:active{opacity:.78}
+.cat-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:21px}
+.cat-heading span{overflow-wrap:anywhere}
 .cdel{border:1px solid var(--line);background:#fff;color:var(--up);font-size:11px;
   padding:3px 8px;border-radius:7px;line-height:1.2}
 .cdel:active{opacity:.6}
