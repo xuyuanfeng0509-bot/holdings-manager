@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-04 03:25",
+ "updated": "2026-12-15 18:03",
  "source": "Capitol Trades（原始数据来自众议院书记官 PTR 申报）",
  "people": [
   {
@@ -11,10 +11,24 @@
    "note": "交易多由其丈夫 Paul Pelosi 操作；任期至 2027-01-03，之后不再需要申报",
    "stats": {
     "trades": 40,
-    "first": "2024-12-20",
-    "last": "2026-10-07"
+    "first": "2024-12-31",
+    "last": "2026-11-16"
    },
    "trades": [
+    {
+     "date": "2026-11-16",
+     "filed": "2026-12-11",
+     "type": "buy",
+     "ticker": "",
+     "name": "1635 CHESTNUT STREET",
+     "kind": "other-securities",
+     "valueLow": 1000001,
+     "valueHigh": 5000000,
+     "gap": 25,
+     "owner": "spouse",
+     "note": "Description: Purchase of residential investment condominium.",
+     "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20037991.pdf"
+    },
     {
      "date": "2026-10-07",
      "filed": "2026-11-06",
@@ -559,20 +573,6 @@
      "gap": 17,
      "owner": "spouse",
      "note": "Description: Sold 10,000 shares.",
-     "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/20026590.pdf"
-    },
-    {
-     "date": "2024-12-20",
-     "filed": "2025-01-17",
-     "type": "buy",
-     "ticker": "NVDA",
-     "name": "NVIDIA Corporation",
-     "kind": "stock",
-     "valueLow": 500001,
-     "valueHigh": 1000000,
-     "gap": 28,
-     "owner": "spouse",
-     "note": "Description: Exercised 500 call options purchased 11/22/23 (50,000 shares) at a strike price of $12 with an expiration date of 12/20/24.",
      "url": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2025/20026590.pdf"
     }
    ]

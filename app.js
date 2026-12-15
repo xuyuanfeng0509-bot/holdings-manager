@@ -166,8 +166,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.334";
-  const APP_BUILD = "2.10.334";
+  const APP_VER = "v2.10.337";
+  const APP_BUILD = "2.10.337";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -1785,7 +1785,9 @@
       const p = Number(a[2]);
       const v = Number(a[5]) || 0;
       let avg;
-      if (isCnIdx) {
+      if (isCnIdx && ndays > 1) {
+        avg = null;   // 五日由 prepareFive 按交易日分别累计
+      } else if (isCnIdx) {
         if (v > 0) { vAcc += v; pvAcc += v * p; }
         avg = vAcc > 0 ? pvAcc / vAcc : null;
       } else {
@@ -1799,19 +1801,61 @@
              date: pts[0].ts.slice(0, 10) };
   }
 
-  /* 五日图实际有几天：按「相邻两点间隔 > 100 分钟」切天（和绘图里 fiveDays 同一规则）。
-     用途是判断「这个源给够 5 天了没」—— 只看点数的话，1 天 240 点也会被当成成功，
-     结果再也不去试另一个源（2026-12-09 用户报「红利低波/黄金只有 1~2 天」的根因）。 */
-  function trendDayCount(pts) {
-    if (!pts || pts.length < 2) return 0;
-    let n = 1;
-    for (let i = 1; i < pts.length; i++) {
-      const a1 = Date.parse(String(pts[i - 1].ts).replace(" ", "T"));
-      const b1 = Date.parse(String(pts[i].ts).replace(" ", "T"));
-      if (!isFinite(a1) || !isFinite(b1)) continue;
-      if (b1 - a1 > 100 * 60000) n++;
+  /* 五日的取数、裁剪、均价和绘图必须共用交易日。入参是源里的日期时间，
+     不经过设备本地时区。上金所周五夜盘顺到周一，美股凌晨仍属开盘那天。 */
+  function fiveTradeDay(q, ts) {
+    const date = ts.slice(0, 10), hour = Number(ts.slice(11, 13));
+    const gold = /^(?:em:)?118\./i.test(q);
+    const us = /^(?:us|(?:em:)?(?:10[567]\.|100\.(?:DJIA|SPX|NDX|NDX100)$))/i.test(q);
+    if (!gold && !(us && hour < 8)) return date;
+    const d = new Date(date + "T00:00:00Z");
+    if (!isFinite(d.getTime())) return "";
+    if (gold) {
+      if (hour >= 20) d.setUTCDate(d.getUTCDate() + 1);
+      while (d.getUTCDay() === 6 || d.getUTCDay() === 0) d.setUTCDate(d.getUTCDate() + 1);
+    } else d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  }
+
+  function prepareFive(q, t) {
+    if (!t || !Array.isArray(t.pts)) return null;
+    const byTime = new Map();
+    for (const p of t.pts) {
+      const ts = String(p && p.ts || "").slice(0, 16).replace("T", " ");
+      if (!/^\d{4}-\d\d-\d\d (?:[01]\d|2[0-3]):[0-5]\d$/.test(ts) ||
+          !(Number(p.p) > 0) || !isFinite(p.p)) continue;
+      byTime.set(ts, { ...p, ts, t: ts.slice(11), p: Number(p.p),
+                       v: isFinite(p.v) && p.v > 0 ? Number(p.v) : 0 });
     }
-    return n;
+    const groups = new Map();
+    for (const ts of Array.from(byTime.keys()).sort()) {
+      const day = fiveTradeDay(q, ts);
+      if (!day) continue;
+      if (!groups.has(day)) groups.set(day, []);
+      groups.get(day).push(byTime.get(ts));
+    }
+    const sessions = [], pts = [];
+    for (const [day, rows] of Array.from(groups).slice(-5)) {
+      /* 只用当天的点。指数成交额与点位不一定同单位，缺均价时用采样价加权，
+         全天没有量才用等权。不能把前一天的累计量或金额带过来。 */
+      const prices = rows.map(p => p.p);
+      const lo = Math.min(...prices), hi = Math.max(...prices);
+      const supplied = rows.every(p => p.avg != null && isFinite(p.avg) && p.avg >= lo && p.avg <= hi);
+      const weighted = rows.some(p => p.v > 0);
+      const label = supplied ? "均价" : weighted ? "均价（量加权估算）" : "均价（等权）";
+      sessions.push({ day, start: pts.length, count: rows.length, label });
+      let sum = 0, weight = 0;
+      for (const p of rows) {
+        const w = weighted ? p.v : 1;
+        weight += w;
+        sum += p.p * w;
+        // 约束浮点误差，避免等价成交的均价被后面的价格区间检查误删。
+        p.avg = supplied ? Number(p.avg) : weight ? Math.min(hi, Math.max(lo, sum / weight)) : null;
+        pts.push(p);
+      }
+    }
+    if (pts.length < 2) return null;
+    return { ...t, pts, sessions, days: sessions.length, date: sessions[0].day };
   }
 
   /* 腾讯分时：盘中给当天每个分钟点；未开盘时往往一个点都不给，
@@ -1946,15 +1990,8 @@
     return null;
   }
 
-  /* 五日取数（2026-12-09 改写）：
-     · 顺序：auto = 东财优先（覆盖最广：A股/港股/中证H系/黄金/美股都能给），不足 4 天再试腾讯；
-       pref=tx 才是腾讯优先，pref=em 就只用东财（设置里「行情数据源」选的）。
-     · 判据：切出来的**天数 ≥ 4** 才算拿到五日。以前只看点数 > 10，1 天 240 点也算成功，
-       于是再也不试另一个源 —— 红利低波、黄金就卡在 1~2 天。
-     · 两个源都不足 5 天时，把最好的那个返回，并带 days 让绘图标出「仅 N 天」。 */
-  /* 东财 5 分钟K（klt=5）：一条路通吃所有品种。
-     trends2(ndays=5) 对中证 H 系、上金所黄金只回 1~2 天，而 5 分钟 K 能给满 5 天
-     —— 2026-12-09 在服务端实测（H30269 420 根 / 黄金 321 点）。 */
+  /* 五分钟 K 覆盖面较广。上金所每个交易日夜盘加日盘约 156 根，
+     单次取 800 根再按交易日裁剪，避免 420 根只覆盖约三天。 */
   async function fetchKline5Em(secid, lmt) {
     const url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=" + encodeURIComponent(secid) +
       "&klt=5&fqt=1&lmt=" + (lmt || 420) + "&end=20500101" +
@@ -1969,22 +2006,8 @@
                o: Number(a[1]) || 0, avg: null };
     }).filter((x) => x.p > 0);
     if (all.length < 10) return null;
-    const k = 裁最近几天(all, 5);
-    return { name: d.name || secid, preClose: null, dp: Number(d.decimal) || 2,
-             pts: k.pts, days: k.n, date: String(k.pts[0].ts).slice(0, 10) };
-  }
-
-  /* 只留最后 n 个交易日（与绘图 fiveDays 同一条切段规则：间隔 > 100 分钟算新的一天）。
-     不裁的话取 420 根会跨 6~9 天，图上就画成九段。 */
-  function 裁最近几天(pts, n) {
-    const cuts = [0];
-    for (let i = 1; i < pts.length; i++) {
-      const a = Date.parse(String(pts[i - 1].ts).replace(" ", "T"));
-      const b = Date.parse(String(pts[i].ts).replace(" ", "T"));
-      if (isFinite(a) && isFinite(b) && b - a > 100 * 60000) cuts.push(i);
-    }
-    const 起点 = cuts.length > n ? cuts[cuts.length - n] : 0;
-    return { pts: pts.slice(起点), n: Math.min(n, cuts.length) };
+    return prepareFive(secid, { name: d.name || secid, preClose: null,
+                               dp: Number(d.decimal) || 2, pts: all });
   }
 
   async function loadTrend5(q) {
@@ -1992,9 +2015,8 @@
        并按天数挑最好的那个，前端不用再猜 */
     const viaApi = await apiJSON("api/trend?m=five&c=" + encodeURIComponent(q));
     if (viaApi && viaApi.pts && viaApi.pts.length > 10) {
-      return { name: viaApi.name, dp: viaApi.dp, preClose: viaApi.preClose,
-               pts: viaApi.pts, days: viaApi.days,
-               date: String(viaApi.pts[0].ts || "").slice(0, 10) };
+      const five = prepareFive(q, viaApi);
+      if (five) return five;
     }
     return loadTrend5Direct(q);
   }
@@ -2008,25 +2030,23 @@
       let best = null;
       /* ① 5 分钟 K（覆盖最全，优先） */
       for (let i = 0; i < order.length; i++) {
-        const t = await fetchKline5Em(order[i], 420).catch(() => null);
+        const limit = /^118\./.test(order[i]) ? 800 : 420;
+        const t = await fetchKline5Em(order[i], limit).catch(() => null);
         if (!t || !t.pts || t.pts.length < 10) continue;
         if (!best || t.days > best.days) best = t;
         if (t.days >= 4) { (S.emCache = S.emCache || {})[q] = order[i]; return t; }
       }
       /* ② trends2（kline 挂了才走这里） */
       for (let i = 0; i < order.length; i++) {
-        const t = await fetchTrendEm(order[i], 5).catch(() => null);
+        const t = prepareFive(q, await fetchTrendEm(order[i], 5).catch(() => null));
         if (!t || !t.pts || t.pts.length < 10) continue;
-        t.days = trendDayCount(t.pts);
         if (!best || t.days > best.days) best = t;
         if (t.days >= 4) { (S.emCache = S.emCache || {})[q] = order[i]; return t; }
       }
       return best;
     };
     const tryTx = async () => {
-      const t = await loadTrend5Tx(q).catch(() => null);
-      if (t && t.pts && t.pts.length >= 10) t.days = trendDayCount(t.pts);
-      return t;
+      return prepareFive(q, await loadTrend5Tx(q).catch(() => null));
     };
     let first = tryEm, second = tryTx;
     if (pref === "tx") { first = tryTx; second = tryEm; }
@@ -2793,9 +2813,9 @@
     el.title = title || "上一交易日涨跌幅，按标的市场日期计算";
   }
 
-  function drawTrend(t, dp, mode) {
+  function drawTrend(t, dp, mode, dayPct) {
     try {
-      drawTrendInner(t, dp, mode);
+      drawTrendInner(t, dp, mode, dayPct);
     } catch (e) {
       const m = $("qMsg");
       if (m) m.textContent = "图表没画出来：" + ((e && e.message) || e);
@@ -2803,7 +2823,7 @@
     }
   }
 
-  function drawTrendInner(t, dp, mode) {
+  function drawTrendInner(t, dp, mode, dayPct) {
     const el = $("qChart");
     if (!el || !window.echarts) return;
     /* 这一帧画的是哪个代码：下面 onEnd 里要拿它和 S.qCode 比，
@@ -2817,7 +2837,7 @@
       const dn = (t && t.days) || 0;
       const m = $("qMsg");
       if (m) m.textContent = dn && dn < 5 ?
-        "只有 " + dn + " 天分时（该品种的数据源只提供这么多）" : "";
+        "只有 " + dn + " 天分时（本次数据源返回不足五个交易日）" : "";
     }
     const isK = mode === "day" || mode === "week" || mode === "month";
     if (isK && (!t || !t.rows || !t.rows.length)) return;
@@ -2838,36 +2858,6 @@
     S.lastChart = ch;
 
     const pre = (isK || isFive) ? null : (t.preClose || null);   // 五日图的基准是五天前收盘，不画昨收线
-    /* 五日图的分天边界：相邻两点的**时间戳间隔超过 100 分钟**就是新的一天。
-       这个阈值卡在「午休 90 分钟」和「隔夜十几个小时」之间，A股/港股的午休不会被切，
-       而美股 05:00 → 22:30（17.5h）、A股 15:00 → 次日 09:30（18.5h）都能切开。
-       不用日历日期：美股一个交易日横跨两个日期；也不用「时间倒退」：美股下一天是往前跳的。 */
-    /* 一个「交易日」怎么切：按日期分，但 **20:00 之后算下一个工作日**。
-       上金所的交易日 = 前一日夜盘（20:00→次日 02:30）+ 当日日盘（09:01→15:30），
-       中间两次休市（15:30→20:00 是 270 分钟、02:30→09:01 是 391 分钟）都超过原来
-       100 分钟的阈值，于是 5 天被切成 9 段，看起来「像 10 日、断开不连续」
-       （2026-12-03 用户报的黄金五日图问题）。
-       A股 / 港股没有夜盘，按日期切和以前完全一样。
-       周五夜盘顺延到周一 —— 上金所周五晚上那场是下周一的交易日。 */
-    const fiveDays = () => {
-      const pad = (n) => String(n).padStart(2, "0");
-      const dayOf = (ts) => {
-        const s = String(ts || "");
-        const d = new Date(s.slice(0, 10) + "T00:00:00");
-        if (!isFinite(d.getTime())) return "";
-        if (Number(s.slice(11, 13)) >= 20) d.setDate(d.getDate() + 1);
-        while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
-        return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-      };
-      const idx = [];
-      let cur = "";
-      (t.pts || []).forEach((p, i) => {
-        const k = dayOf(p.ts);
-        if (!i || !k || k !== cur) { idx.push(i); cur = k; }
-      });
-      return idx;
-    };
-
     /* 量柱颜色：K 线跟着当根涨跌，分时跟着「这一分钟比上一分钟」走。
        vdir 跨点保存方向 —— 价格没变的那几分钟沿用上一次，否则平盘段会闪成一片红 */
     let vdir = 1;
@@ -2881,7 +2871,7 @@
 
     const sess = (isK || isFive) ? null : trendSlots(S.qCode, t.pts);
     let slotPt = null;          // 槽位 → 数据点下标（滑到空格子时没有点可取）
-    let fiveSlots = null;       // 五日图：每一天起始的格子下标
+    let fiveIndex = null;       // 五日横坐标（交易日 + 日内位置）映射到真实采样点
     let xs, vols, volCol, ys, avgYs, lo, hi, col;
     if (isK) {
       xs = t.rows.map((r) => (mode === "month" ? r.d.slice(2, 7) : r.d.slice(5)));
@@ -2916,54 +2906,42 @@
       const lastY = yv[yv.length - 1];
       col = pre && lastY < pre ? C_DOWN : C_UP;
     } else if (isFive) {
-      /* 五日图：**每天占等宽的一列**，今天没走完就只画到当前时刻，右边留白。
-         原来是所有点按顺序平铺 —— 今天才 25 个点，被压成 5px 的一条缝，
-         前四天却各占 85px，于是「昨天那段的尾巴 + 今天那一段」连成一条线，
-         看着像几天糊在一起（2026-11-27 用户反馈「5 日走势都混淆了」）。
-         现在按 fiveDays() 切段，每段固定 slotN 格 + 末尾 1 个空格：
-         空格让曲线和面积在此断开，不再跨日连出一条竖线；今天不足的部分自然空着。 */
-      const dm = fiveDays();
-      const bounds = dm.concat([t.pts.length]);
-      let slotN = 1;
-      for (let k = 0; k < dm.length; k++) slotN = Math.max(slotN, bounds[k + 1] - bounds[k]);
-      const total = dm.length * (slotN + 1);
-      xs = new Array(total); ys = new Array(total); vols = new Array(total);
-      avgYs = new Array(total); volCol = new Array(total); slotPt = new Array(total);
-      const seen = Object.create(null);
-      for (let k = 0; k < dm.length; k++) {
-        const s0 = dm[k], e0 = bounds[k + 1], base = k * (slotN + 1);
-        const d0 = new Date(String(t.pts[s0].ts || "").replace(" ", "T") + ":00");
-        for (let j = 0; j <= slotN; j++) {
-          const idx = base + j;
-          /* 标签按「本段首点 + j 分钟」推：只用来做格子 id（竖线、游标都按标签定位），
-             同一天里必然唯一，跨天有时刻重合就补零宽字符，保证不撞 */
-          const dd = isFinite(d0.getTime()) ? new Date(d0.getTime() + j * 60000) : null;
-          let lab = dd
-            ? String(dd.getMonth() + 1).padStart(2, "0") + "-" + String(dd.getDate()).padStart(2, "0") +
-              " " + hhmmOf(dd.getHours() * 60 + dd.getMinutes())
-            : "  " + k + ":" + j;
-          while (seen[lab]) lab += "\u200b";
-          seen[lab] = 1;
-          xs[idx] = lab;
-          if (j < slotN && s0 + j < e0) {
-            const p = t.pts[s0 + j];
-            ys[idx] = p.p;
-            vols[idx] = p.v || 0;
-            avgYs[idx] = p.avg == null ? null : p.avg;
-            volCol[idx] = dirCol[s0 + j];
-            slotPt[idx] = s0 + j;
-          } else {
-            ys[idx] = null; vols[idx] = null; avgYs[idx] = null;
-            volCol[idx] = C_UP; slotPt[idx] = -1;
-          }
+      /* 每天固定占横轴一个单位。已结束的交易日用实际点数排满，
+         不填造价格或量柱。只有最新一天尚未走完时在最右侧留白。 */
+      const sessions = t.sessions;
+      const maxCount = Math.max(...sessions.map(d => d.count));
+      const scales = [];
+      xs = []; ys = []; avgYs = []; vols = []; volCol = []; slotPt = [];
+      sessions.forEach(({ start, count }, k) => {
+        const last = t.pts[start + count - 1];
+        const goldClosed = /^em:118\./i.test(q) && last.t === "15:30";
+        const slots = k === sessions.length - 1 && !goldClosed ? maxCount : count;
+        scales.push({ base: xs.length, count, slots });
+        for (let j = 0; j < count; j++) {
+          const i = start + j, p = t.pts[i];
+          xs.push(k + (j + 0.5) / slots);
+          ys.push(p.p); avgYs.push(p.avg); vols.push(p.v);
+          volCol.push(dirCol[i]); slotPt.push(i);
         }
-      }
-      fiveSlots = dm.map((_, k) => k * (slotN + 1));
-      const yv = ys.filter((v) => v != null && isFinite(v));
-      lo = Math.min.apply(null, yv);
-      hi = Math.max.apply(null, yv);
-      if (pre) { lo = Math.min(lo, pre); hi = Math.max(hi, pre); }
-      col = pre && ys[ys.length - 1] < pre ? C_DOWN : C_UP;
+        if (k < sessions.length - 1) {
+          xs.push(k + 1); ys.push(null); avgYs.push(null); vols.push(null);
+          volCol.push(C_UP); slotPt.push(-1);
+        }
+      });
+      fiveIndex = (x) => {
+        const k = Math.max(0, Math.min(scales.length - 1, Math.floor(x)));
+        const { base, count, slots } = scales[k];
+        const j = Math.min(slots - 1, Math.max(0, Math.floor((x - k) * slots)));
+        return j < count ? base + j : null;
+      };
+      const prices = t.pts.map(p => p.p);
+      lo = Math.min(...prices); hi = Math.max(...prices);
+      /* 用顶部当日涨跌决定整条线的颜色。五日源的 preClose 往往是五天前的。 */
+      const start = sessions[sessions.length - 1].start;
+      const ref = start ? prices[start - 1] : t.preClose;
+      const pct = dayPct != null && isFinite(dayPct) ? dayPct
+        : ref > 0 ? (prices[prices.length - 1] / ref - 1) * 100 : 0;
+      col = watchTone(pct);
     } else {
       xs = t.pts.map((x) => x.t);
       vols = t.pts.map((x) => x.v || 0);
@@ -3067,8 +3045,7 @@
 
     const BASE_LINES = (function () {
       if (isFive) {
-        const sl = fiveSlots || [];
-        return (sl.length >= 2 && sl.length <= 6) ? sl.slice(1).map((i) => ({ xAxis: xs[i] })) : [];
+        return t.sessions.slice(1).map((_, i) => ({ xAxis: i + 1 }));
       }
       return (preLineItem ? [preLineItem] : []).concat(edgeLines);
     })();
@@ -3124,7 +3101,8 @@
     if (legAvgEl) {
       const show = !isK && hasAvg;
       legAvgEl.style.display = show ? "inline-flex" : "none";
-      if (show) legAvgEl.innerHTML = '<i class="l-avg"></i>\u5747\u4ef7' +
+      const label = isFive ? t.sessions[t.sessions.length - 1].label : "均价";
+      if (show) legAvgEl.innerHTML = '<i class="l-avg"></i>' + label +
         (avgLast != null ? qv(avgLast) : "");
     }
     if (legPreEl) {
@@ -3168,7 +3146,8 @@
     const cSpan = cHi - cLo;
     const cStep = cSpan > 0 ? cSpan / 4 : Math.abs(cHi || 1) * 0.002;
     let kLineMode = false;                    // 当前是不是折线
-    const volBar = { type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: volData, barWidth: "62%",
+    const chartData = (values) => isFive ? values.map((v, i) => [xs[i], v]) : values;
+    const volBar = { type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: chartData(volData), barWidth: "62%",
                      itemStyle: { color: (p) => volCol[p.dataIndex] } };
     /* 蜡烛和折线**各建一个系列，靠 data 空/满来切换，绝不换类型**。
        2026-12-03 踩过的坑：在 datazoom 回调里 replaceMerge 换 series 类型，
@@ -3183,19 +3162,13 @@
                                xAxisIndex: 0, yAxisIndex: 0, silent: true,
                                lineStyle: { width: 1.2, color: col },
                                areaStyle: { color: col + "12" } } : null;
+    const timeAxis = isFive ? { type: "value", min: 0, max: t.days, interval: 1 }
+                            : { type: "category", data: xs, boundaryGap: isK };
     const mainSeries = isK ? candleS
-      : { id: "qm", type: "line", data: ys, symbol: "none", xAxisIndex: 0, yAxisIndex: 0,
-        /* 中间偶尔缺一两分钟（数据源没给），连起来；末尾的空白是「还没到」，不受影响。
-           五日图反过来：空格是「换了一天」，必须断开，否则会拉出一条跨日的竖线 */
+      : { id: "qm", type: "line", data: chartData(ys), symbol: "none", xAxisIndex: 0, yAxisIndex: 0,
+        /* 分时、五日均只画细线。五日只在交易日边界插入断点。 */
         connectNulls: !isFive,
-        /* 1px：分时的细节都藏在小波动里，线越细走势越清楚（面积填充已经给了重量） */
         lineStyle: { width: 1, color: col },
-        /* 下边界现在就等于当日最低（没有额外余量），直接用 "start" 铺到底：
-           既不会渗到最低线外面，也不会因为数值 origin 的舍入在底部留一条白边 */
-        areaStyle: { color: col + "1F", origin: "start" },
-        /* 五日图用竖线把每一天隔开；单日分时画昨收横线。
-           分隔线用 #C2CBD9：比网格线（#E6EBF2）深一档才在粉色填充区里看得见，
-           再深（#AFB9C9）就抢曲线了 —— 实拍对比定下来的 */
         markLine: { silent: true, animation: false, symbol: "none",
                     lineStyle: { type: [4, 4], color: "#C2CBD9", width: 1 },
                     label: { show: false },
@@ -3351,7 +3324,7 @@
         minValueSpan: 30, start: zStart, end: zEnd
       }] : [],
       xAxis: [
-        { type: "category", gridIndex: 0, data: xs, boundaryGap: isK,
+        { ...timeAxis, gridIndex: 0,
           /* 分时：底边直接画一条和最高/最低同色的轴线 —— 它就是「底部那条实线」，
              填充铺到这儿正好齐平，不用再靠留余量来凑 */
           axisLine: (!isK && !isFive)
@@ -3363,30 +3336,15 @@
             : { show: false },
           axisTick: { show: false },
           axisLabel: { show: false }, splitLine: { show: false } },
-        { type: "category", gridIndex: 1, data: xs, boundaryGap: isK,
+        { ...timeAxis, gridIndex: 1,
           axisLine: { lineStyle: { color: "#E2E8F0" } }, axisTick: { show: false },
           /* 分时：只标「开盘 / 午休 / 收盘」三个锚点，首尾一定都在（闭区间）。
              以前是等分 5 段，最右边可能停在 14:15 这种半截时间，看不出收盘在哪 */
           axisLabel: (function () {
-            /* 五日图：每天只标一个日期（11-05），中间的时刻不标。
-               段数超过 6 说明这个品种（上金所夜盘+日盘）没按「一天一段」切开，
-               那就退回只标首尾，免得十个日期挤成一团 */
             if (isFive) {
-              const sl = fiveSlots || [];
-              if (sl.length < 2 || sl.length > 6) {
-                const last = xs.length - 1;
-                return {
-                  color: "#9CA3AF", fontSize: 10,
-                  alignMinLabel: "left", alignMaxLabel: "right",
-                  interval: (i) => i === 0 || i === last,
-                  formatter: (v) => String(v).slice(0, 5)
-                };
-              }
               return {
-                color: "#9CA3AF", fontSize: 10,
-                alignMinLabel: "left", alignMaxLabel: "right",
-                interval: (i) => sl.indexOf(i) >= 0,
-                formatter: (v, i) => (sl.indexOf(i) >= 0 ? String(v).slice(0, 5) : v)
+                color: "#9CA3AF", fontSize: 10, align: "left", showMaxLabel: false,
+                formatter: (k) => t.sessions[k] ? t.sessions[k].day.slice(5) : ""
               };
             }
             const mk = (!isK && sess && sess.marks && sess.marks.length) ? sess.marks : null;
@@ -3438,13 +3396,10 @@
       series: [mainSeries]
         /* K 线：再把收盘价折线挂上去，初始 data 为空（不画），缩得太密时才填 */
         .concat(isK ? [closeLineS] : [])
-        /* 均价线（东财那条橙线）：东财分时自带均价，腾讯要用「累计额÷累计量」算，
-           指数算不出来就给 null，这条线自然不画 */
-        .concat(hasAvg ? [{ id: "qavg", type: "line", data: avgYs, symbol: "none",
+        .concat(hasAvg ? [{ id: "qavg", type: "line", data: chartData(avgYs), symbol: "none",
           xAxisIndex: 0, yAxisIndex: 0, z: 3, silent: true, connectNulls: !isFive,
           lineStyle: { width: 0.8, color: "#F0A030" } }] : [])
-        .concat([{ type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: volData, barWidth: "62%",
-          itemStyle: { color: (p) => volCol[p.dataIndex] } }])
+        .concat([volBar])
     }, true);
 
     /* ---------- K 线缩放 ----------
@@ -3624,6 +3579,7 @@
           { replaceMerge: ["graphic"] });
       } catch (e) {}
     };
+    ch.__qIndex = fiveIndex || Math.round;
     ch.__qSet = setCursor;
     ch.__qClear = clearCursor;
 
@@ -3647,7 +3603,8 @@
         let x = null;
         try { x = ch.convertFromPixel({ xAxisIndex: 0 }, px); } catch (e2) { return; }
         if (x == null || isNaN(x)) return;
-        if (ch.__qSet) ch.__qSet(Math.round(x));
+        const i = ch.__qIndex(x);
+        if (i != null && ch.__qSet) ch.__qSet(i);
       };
       zr.on("mousemove", onMove);
       zr.on("touchmove", onMove);
@@ -4084,7 +4041,7 @@
         if (tt && tt.pts && tt.pts.length) { showChart(); msg(""); drawTrend(tt, dp, "minute"); }
       } else if (S.qMode === "five") {
         const tf = S.qFive;
-        if (tf && tf.pts && tf.pts.length) { showChart(); msg(""); drawTrend(tf, dp, "five"); }
+        if (tf && tf.pts && tf.pts.length) { showChart(); msg(""); drawTrend(tf, dp, "five", calc(S.qTrend, null).pct); }
         else msg("\u8fd9\u6761\u6682\u65f6\u6ca1\u6709\u4e94\u65e5\u6570\u636e");
       } else {
         const kk = S.qKl[S.qMode];
@@ -4247,8 +4204,11 @@
         }
         return;
       }
+      const five = S.qMode === "five" && S.qFive;
+      const lastTone = five && calc(S.qTrend, null).col;
       S.qTrend = tt;
       updateHead(tt);
+      if (five && lastTone !== calc(tt, null).col) drawTrend(five, dp, "five", calc(tt, null).pct);
       if (S.qMode === "minute") { showChart(); msg(""); drawTrend(tt, dp, "minute"); }
     };
 
