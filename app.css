@@ -380,9 +380,9 @@ body{overscroll-behavior-y:contain}
 .bar-pct .bp-cur{color:var(--text)}
 .bar-pct .bp-tgt{font-size:10px;color:var(--text3)}
 /* 金额/昨日收益、持有收益/率：上行主数字、下行小字，右对齐 */
-.bar-amt,.bar-ret{font-size:12.5px;font-weight:600;text-align:right;font-variant-numeric:tabular-nums;
+.bar-amt,.bar-ret{font-size:12.5px;font-weight:500;text-align:right;font-variant-numeric:tabular-nums;
   white-space:nowrap;display:flex;flex-direction:column;align-items:flex-end;line-height:1.22}
-.bar-day{font-size:9.5px;font-weight:600;letter-spacing:-.1px;margin-top:1px;color:inherit}
+.bar-day{font-size:9.5px;font-weight:500;letter-spacing:-.1px;margin-top:1px;color:inherit}
 .bar-day.wait{font-weight:500;color:var(--text3);letter-spacing:0}
 /* 「今日」小字：只有净值日就是今天才出现，否则这行是上一交易日的数 */
 .bar-day .bd-today{font-size:8.5px;font-weight:500;color:var(--text3);margin-right:2px;letter-spacing:0}
@@ -1816,13 +1816,13 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .measset-i .md-l{min-width:0}
 .measset-i .n{font-size:11.5px;color:var(--text3);line-height:1.25;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.measset-i .v{font-size:15px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums;
+.measset-i .v{font-size:15px;font-weight:500;margin-top:2px;font-variant-numeric:tabular-nums;
   letter-spacing:-.02em;white-space:nowrap}
 /* 右列：单日 / 累计两行，标签一列、数值一列，数值右对齐 —— 两行的数字才会齐 */
 .measset-i .md-r{display:grid;grid-template-columns:auto auto;column-gap:5px;row-gap:1px;
   justify-items:end;align-items:baseline;text-align:right;flex:0 0 auto}
 .measset-i .md-r .lb{font-size:9.5px;color:var(--text3);line-height:1.45}
-.measset-i .md-r .vl{font-size:9.5px;font-weight:650;line-height:1.45;
+.measset-i .md-r .vl{font-size:9.5px;font-weight:500;line-height:1.45;
   font-variant-numeric:tabular-nums;white-space:nowrap}
 .measset-i.go{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .measset-i.go:active{opacity:.65}

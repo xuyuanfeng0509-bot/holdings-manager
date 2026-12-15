@@ -166,8 +166,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.337";
-  const APP_BUILD = "2.10.337";
+  const APP_VER = "v2.10.340";
+  const APP_BUILD = "2.10.340";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -1834,8 +1834,12 @@
       if (!groups.has(day)) groups.set(day, []);
       groups.get(day).push(byTime.get(ts));
     }
-    const sessions = [], pts = [];
-    for (const [day, rows] of Array.from(groups).slice(-5)) {
+    const sessions = [], pts = [], days = Array.from(groups);
+    // 裁掉第六天前先保留收盘价。腾讯 prec 对应首日，东财分时的 preClose 对应末日。
+    const prior = days.length > 5 ? days[days.length - 6][1] : null;
+    const firstRef = prior ? prior[prior.length - 1].p
+      : ((t.source === "tencent" || days.length === 1) ? Number(t.preClose) : null);
+    for (const [day, rows] of days.slice(-5)) {
       /* 只用当天的点。指数成交额与点位不一定同单位，缺均价时用采样价加权，
          全天没有量才用等权。不能把前一天的累计量或金额带过来。 */
       const prices = rows.map(p => p.p);
@@ -1843,7 +1847,9 @@
       const supplied = rows.every(p => p.avg != null && isFinite(p.avg) && p.avg >= lo && p.avg <= hi);
       const weighted = rows.some(p => p.v > 0);
       const label = supplied ? "均价" : weighted ? "均价（量加权估算）" : "均价（等权）";
-      sessions.push({ day, start: pts.length, count: rows.length, label });
+      const preClose = pts.length ? pts[pts.length - 1].p : firstRef;
+      sessions.push({ day, start: pts.length, count: rows.length, label,
+                      preClose: preClose > 0 && isFinite(preClose) ? preClose : null });
       let sum = 0, weight = 0;
       for (const p of rows) {
         const w = weighted ? p.v : 1;
@@ -1856,6 +1862,36 @@
     }
     if (pts.length < 2) return null;
     return { ...t, pts, sessions, days: sessions.length, date: sessions[0].day };
+  }
+
+  function fivePriceColors(q, t) {
+    // 窗口首日缺前收时，复用同一标的已加载的日线，须能对上首日，不能拿过期缓存猜。
+    const first = t.sessions[0];
+    let firstRef = first.preClose;
+    const previous = S.qYest && S.qYest.q === q && S.qYest.result;
+    for (const rows of [previous && previous.rows, S.qKl && S.qKl.day && S.qKl.day.rows]) {
+      if (firstRef) break;
+      if (!Array.isArray(rows)) continue;
+      const dates = new Map(rows.map(r => [String(r.d).slice(0, 10), Number(r.c)]));
+      if (!(dates.get(first.day) > 0)) continue;
+      const prior = Array.from(dates.keys()).filter(d => /^\d{4}-\d\d-\d\d$/.test(d) && d < first.day).sort().pop();
+      if (dates.get(prior) > 0 && isFinite(dates.get(prior))) firstRef = dates.get(prior);
+    }
+    const minute = S.qTrend && S.qTrend.pts;
+    const live = minute && minute[minute.length - 1];
+    return t.sessions.map(({ day, start, count, preClose }, k) => {
+      const last = t.pts[start + count - 1];
+      let price = last.p, ref = k ? preClose : firstRef;
+      // 盘中只允许同一交易日、时间更新的分时点影响末段，不能用顶部涨跌覆盖历史。
+      if (k === t.sessions.length - 1 && live) {
+        const ts = String(live.ts || "").slice(0, 16).replace("T", " ");
+        if (/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(ts) && ts >= last.ts && fiveTradeDay(q, ts) === day) {
+          if (ts > last.ts && live.p > 0 && isFinite(live.p)) price = Number(live.p);
+          if (!ref && S.qTrend.preClose > 0 && isFinite(S.qTrend.preClose)) ref = Number(S.qTrend.preClose);
+        }
+      }
+      return !ref || price === ref ? "#6B7280" : price > ref ? C_UP : C_DOWN;
+    });
   }
 
   /* 腾讯分时：盘中给当天每个分钟点；未开盘时往往一个点都不给，
@@ -2166,8 +2202,9 @@
     const node = j && j.data && j.data[symbol];
     if (!node || !Array.isArray(node.data)) return null;
     const days = node.data.filter((x) => /^\d{8}$/.test(String(x.date)) && Array.isArray(x.data))
-      .sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(-5);
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
     const pts = [];
+    let firstRef = null;
     days.forEach((day) => {
       const d = String(day.date), date = d.slice(0, 4) + "-" + d.slice(4, 6) + "-" + d.slice(6);
       const byMinute = {};
@@ -2175,6 +2212,7 @@
         const a = String(line).trim().split(/\s+/);
         if (/^\d{4}$/.test(a[0]) && Number(a[1]) > 0 && isFinite(Number(a[1]))) byMinute[a[0]] = a;
       });
+      if (!pts.length && Object.keys(byMinute).length) firstRef = Number(day.prec);
       let prevV = 0, vAcc = 0, pvAcc = 0;
       Object.keys(byMinute).sort().forEach((hm) => {
         const a = byMinute[hm], p = Number(a[1]), cum = Math.max(0, Number(a[2]) || 0);
@@ -2190,7 +2228,7 @@
     if (pts.length < 2) return null;
     const qt = node.qt && node.qt[symbol];
     return { name: (qt && qt[1]) || symbol, dp: /^hk\d/.test(symbol) ? 3 : 2, days: days.length,
-             preClose: Number(days[0].prec) > 0 ? Number(days[0].prec) : null,
+             preClose: firstRef > 0 && isFinite(firstRef) ? firstRef : null,
              pts: pts, date: pts[0].ts.slice(0, 10), source: "tencent" };
   }
 
@@ -2608,9 +2646,10 @@
       }
       return { date: target.date, pct: Number(row.pct) };
     }
-    const result = quotePreviousChange(await quoteDailyRows(q, before), before);
+    const rows = await quoteDailyRows(q, before);
+    const result = quotePreviousChange(rows, before);
     if (!result) throw new Error("上一交易日数据不足");
-    return result;
+    return { ...result, rows };
   }
 
   /* 把日K聚合成周K/月K（2026-12-09）。
@@ -2760,7 +2799,7 @@
           const i = String(rows[rows.length - 1].d).slice(0, 10) === day ? rows.length - 2 : rows.length - 1;
           if (i >= 1) {
             const y = rows[i], pv = rows[i - 1];
-            if (pv.c > 0 && y.c > 0) cached = { date: y.d, pct: (y.c / pv.c - 1) * 100 };
+            if (pv.c > 0 && y.c > 0) cached = { date: y.d, pct: (y.c / pv.c - 1) * 100, rows };
           }
         }
       } catch (e0) {}
@@ -2790,7 +2829,7 @@
         state.error = e && e.message ? e.message : "暂未取得上一交易日行情";
       }
     } finally {
-      if (current()) { state.at = Date.now(); fillYest(); }
+      if (current()) { state.at = Date.now(); fillYest(); refreshFiveColors(); }
     }
   }
 
@@ -2813,9 +2852,16 @@
     el.title = title || "上一交易日涨跌幅，按标的市场日期计算";
   }
 
-  function drawTrend(t, dp, mode, dayPct) {
+  function refreshFiveColors() {
+    const ch = S.lastChart;
+    if (S.qMode !== "five" || !ch || ch.isDisposed() || !ch.__qRefreshFive) return;
+    // 报价刷新不能被图表切换或销毁时的异常中断。
+    try { ch.__qRefreshFive(); } catch (e) { console.warn("[refreshFiveColors]", e); }
+  }
+
+  function drawTrend(t, dp, mode) {
     try {
-      drawTrendInner(t, dp, mode, dayPct);
+      drawTrendInner(t, dp, mode);
     } catch (e) {
       const m = $("qMsg");
       if (m) m.textContent = "图表没画出来：" + ((e && e.message) || e);
@@ -2823,7 +2869,7 @@
     }
   }
 
-  function drawTrendInner(t, dp, mode, dayPct) {
+  function drawTrendInner(t, dp, mode) {
     const el = $("qChart");
     if (!el || !window.echarts) return;
     /* 这一帧画的是哪个代码：下面 onEnd 里要拿它和 S.qCode 比，
@@ -2857,7 +2903,7 @@
     }
     S.lastChart = ch;
 
-    const pre = (isK || isFive) ? null : (t.preClose || null);   // 五日图的基准是五天前收盘，不画昨收线
+    const pre = (isK || isFive) ? null : (t.preClose || null);   // 五日每天的前收不同，不画统一昨收线
     /* 量柱颜色：K 线跟着当根涨跌，分时跟着「这一分钟比上一分钟」走。
        vdir 跨点保存方向 —— 价格没变的那几分钟沿用上一次，否则平盘段会闪成一片红 */
     let vdir = 1;
@@ -2872,7 +2918,7 @@
     const sess = (isK || isFive) ? null : trendSlots(S.qCode, t.pts);
     let slotPt = null;          // 槽位 → 数据点下标（滑到空格子时没有点可取）
     let fiveIndex = null;       // 五日横坐标（交易日 + 日内位置）映射到真实采样点
-    let xs, vols, volCol, ys, avgYs, lo, hi, col;
+    let xs, vols, volCol, ys, avgYs, lo, hi, col, fiveColors;
     if (isK) {
       xs = t.rows.map((r) => (mode === "month" ? r.d.slice(2, 7) : r.d.slice(5)));
       vols = t.rows.map((r) => r.v);
@@ -2936,12 +2982,7 @@
       };
       const prices = t.pts.map(p => p.p);
       lo = Math.min(...prices); hi = Math.max(...prices);
-      /* 用顶部当日涨跌决定整条线的颜色。五日源的 preClose 往往是五天前的。 */
-      const start = sessions[sessions.length - 1].start;
-      const ref = start ? prices[start - 1] : t.preClose;
-      const pct = dayPct != null && isFinite(dayPct) ? dayPct
-        : ref > 0 ? (prices[prices.length - 1] / ref - 1) * 100 : 0;
-      col = watchTone(pct);
+      fiveColors = fivePriceColors(q, t);
     } else {
       xs = t.pts.map((x) => x.t);
       vols = t.pts.map((x) => x.v || 0);
@@ -3164,15 +3205,23 @@
                                areaStyle: { color: col + "12" } } : null;
     const timeAxis = isFive ? { type: "value", min: 0, max: t.days, interval: 1 }
                             : { type: "category", data: xs, boundaryGap: isK };
-    const mainSeries = isK ? candleS
-      : { id: "qm", type: "line", data: chartData(ys), symbol: "none", xAxisIndex: 0, yAxisIndex: 0,
-        /* 分时、五日均只画细线。五日只在交易日边界插入断点。 */
-        connectNulls: !isFive,
-        lineStyle: { width: 1, color: col },
-        markLine: { silent: true, animation: false, symbol: "none",
-                    lineStyle: { type: [4, 4], color: "#C2CBD9", width: 1 },
-                    label: { show: false },
-                    data: BASE_LINES } };
+    // 每个交易日用独立折线，第一段承载公共分隔线和游标。均价、量柱保留完整时间轴。
+    const priceLine = (id, data, color) => ({
+      id, type: "line", data, symbol: isFive && data.length === 1 ? "circle" : "none",
+      symbolSize: 3, itemStyle: { color }, xAxisIndex: 0, yAxisIndex: 0,
+      connectNulls: !isFive, lineStyle: { width: 1, color }
+    });
+    const mainSeries = isK ? [candleS] : !isFive ? [priceLine("qm", ys, col)]
+      : t.sessions.map(({ start, count }, k) => {
+          const base = start + k;   // 每个日界在 xs/ys 中占一个空位
+          const data = xs.slice(base, base + count).map((x, j) => [x, ys[base + j]]);
+          return priceLine(k ? "qm" + k : "qm", data, fiveColors[k]);
+        });
+    if (!isK) mainSeries[0].markLine = {
+      silent: true, animation: false, symbol: "none",
+      lineStyle: { type: [4, 4], color: "#C2CBD9", width: 1 },
+      label: { show: false }, data: BASE_LINES
+    };
     /* Y 轴固定（2026-12-09 用户定）。
        来龙去脉：12-04 曾改成「按当前可见区间重算」，为的是放大到 20 根时不显得瘪；
        但那带来一个副作用 —— 一缩放，y 轴上下限跟着变，K 线柱高和成交量柱高都跟着变，
@@ -3393,7 +3442,7 @@
           axisLine: { show: false }, axisTick: { show: false },
           axisLabel: { show: false }, splitLine: { show: false } }
       ],
-      series: [mainSeries]
+      series: mainSeries
         /* K 线：再把收盘价折线挂上去，初始 data 为空（不画），缩得太密时才填 */
         .concat(isK ? [closeLineS] : [])
         .concat(hasAvg ? [{ id: "qavg", type: "line", data: chartData(avgYs), symbol: "none",
@@ -3521,7 +3570,7 @@
     };
     const markOf = (i) => ({
       silent: true, animation: false, symbol: "circle", symbolSize: 7,
-      itemStyle: { color: col, borderColor: "#fff", borderWidth: 1.5 },
+      itemStyle: { color: isFive ? fiveColors[Math.floor(xs[i])] : col, borderColor: "#fff", borderWidth: 1.5 },
       label: { show: true, position: nearTop(i) ? "bottom" : "top", distance: 5,
                offset: [clampDx(i), 0],
                formatter: valAt(i).toFixed(dp),
@@ -3582,6 +3631,17 @@
     ch.__qIndex = fiveIndex || Math.round;
     ch.__qSet = setCursor;
     ch.__qClear = clearCursor;
+    ch.__qRefreshFive = !isFive ? null : () => {
+      if (S.qCode !== q || S.qFive !== t) return;
+      const next = fivePriceColors(q, t), updates = [];
+      next.forEach((color, k) => {
+        if (color !== fiveColors[k]) updates.push({ id: mainSeries[k].id, lineStyle: { color }, itemStyle: { color } });
+      });
+      if (!updates.length) return;
+      ch.setOption({ series: updates });
+      fiveColors = next;
+      if (ch.__qCur != null) setCursor(ch.__qCur);
+    };
 
     if (!ch.__qBound) {
       ch.__qBound = true;
@@ -4041,7 +4101,7 @@
         if (tt && tt.pts && tt.pts.length) { showChart(); msg(""); drawTrend(tt, dp, "minute"); }
       } else if (S.qMode === "five") {
         const tf = S.qFive;
-        if (tf && tf.pts && tf.pts.length) { showChart(); msg(""); drawTrend(tf, dp, "five", calc(S.qTrend, null).pct); }
+        if (tf && tf.pts && tf.pts.length) { showChart(); msg(""); drawTrend(tf, dp, "five"); }
         else msg("\u8fd9\u6761\u6682\u65f6\u6ca1\u6709\u4e94\u65e5\u6570\u636e");
       } else {
         const kk = S.qKl[S.qMode];
@@ -4204,11 +4264,9 @@
         }
         return;
       }
-      const five = S.qMode === "five" && S.qFive;
-      const lastTone = five && calc(S.qTrend, null).col;
       S.qTrend = tt;
       updateHead(tt);
-      if (five && lastTone !== calc(tt, null).col) drawTrend(five, dp, "five", calc(tt, null).pct);
+      refreshFiveColors();
       if (S.qMode === "minute") { showChart(); msg(""); drawTrend(tt, dp, "minute"); }
     };
 
@@ -14838,7 +14896,9 @@
     $("view").innerHTML =
       '<div class="mini-note" style="margin:0 0 10px">用一句话说清这笔交易，或者直接上传确认截图（可以多选几张）。' +
       (S.aiPreset ? "<br>当前：" + (S.aiFix ? "<b>" + esc(fixTag) + "</b> · " : "") +
-        "<b>" + esc(S.aiPreset) + "</b>" + (S.aiFix ? "（方向和基金已定，只认金额 / 份额 / 净值）" : "") : "") +
+        "<b>" + esc(S.aiPreset) + "</b>" + (S.aiFix && S.aiFix.code === "CASH"
+          ? "（输入金额，确认时可填银行或平台）"
+          : S.aiFix ? "（方向和基金已定，只认金额 / 份额 / 净值）" : "") : "") +
       "</div>" +
       /* 输入区：框里是「缩略图那一行（在上） + 文字（在下）」，加号在框外右侧。
          这样文字和截图可以一次性发出去，加号也不占输入文字的地方 */
@@ -15331,13 +15391,9 @@
         cell("note", "备注", (g.note ? esc(g.note) : "—") + " ▾", true) +
         cell("platform", "平台", g.platform ? esc(g.platform) : "—", true);
     } else if (isCash) {
-      cells = cell("amount", isSell ? "取出金额" : "存入金额", money(amt), true) +
-        cell("", "确认份额", "—", false) +
-        cell("", "确认净值", "—", false) +
-        cell("", "手续费", "—", false) +
+      cells = cell("amount", isSell ? "取出金额" : "存入金额", money(amtShow), true) +
         cell("date", "确认日期", esc(String(g.date).slice(0, 10)), true) +
-        cell("note", "备注", (g.note ? esc(g.note) : "—") + " ▾", true) +
-        cell("platform", "平台", g.platform ? esc(g.platform) : "—", true);
+        cell("note", "备注", (g.note ? esc(g.note) : "—") + " ▾", true);
     } else if (isSell) {
       /* 顺序跟「交易记录」那张卡一致：确认金额 / 确认份额 / 手续费 ·
          到账金额 / 确认日期 / 备注。净值不占格子，写库时按金额 ÷ 份额反算 */
@@ -15381,6 +15437,9 @@
         (needCode ? cell("code", "基金代码",
           g.code ? esc(g.code) : '<i class="txfill">点这里补</i>', true) : "") +
         cells + "</div>" +
+      (isCash ? '<div class="f2" style="margin-top:10px"><div class="fld full">' +
+        '<label for="aiBank' + gi + '">银行/平台（选填）</label>' +
+        cashPlatformInput("aiBank" + gi, g.platform) + "</div></div>" : "") +
       (Number(g.disc) > 0
         ? '<div class="txdisc aiedisc" data-g="' + gi + '">含福利抵扣 ' + money(g.disc) + " 元 · 点这里改</div>"
         : "") +
@@ -15524,6 +15583,9 @@
   }
 
   function bindAiCards(items, rerender) {
+    items.forEach((g, i) => {
+      if (g.code === "CASH") bindCashPlatform("aiBank" + i, value => { g.platform = value; });
+    });
     /* 新基金那行的分类选择：点开下拉，选完写回 S.aiNewCats 再重画 */
     Array.prototype.forEach.call(document.querySelectorAll("#aiOut [data-newcat]"), (b) => {
       b.onclick = () => {
@@ -15674,7 +15736,7 @@
         kind: "fund", code: g.code, name: g.name, trade_date: g.date,
         trade_type: g.kind === "sell" ? "卖出" : g.kind === "dividend" ? "分红" : "买入",
         shares: shares, amount: g.amount, nav: g.nav, fee: g.fee,
-        platform: g.platform || lastPlatformOf(g.code) || null,
+        platform: g.code === "CASH" ? cashPlatformValue(g.platform) : (g.platform || lastPlatformOf(g.code) || null),
         note: noteWithDisc(g.note || "", g.disc)
       });
     }
@@ -15856,7 +15918,8 @@
       fee: h.kind === "cash" ? 0 : fee0,
       disc: Number(o.discount) || 0,
       note: "",                                    // 同上：备注由用户在确认卡上选
-      platform: o.platform || lastPlatformOf(h.code) || "",   // 截图认出来的，认不出就沿用它上次的平台
+      // 多家银行共用 CASH，同一笔的识别结果可改，不能从别笔自动套用。
+      platform: o.platform || (h.kind === "cash" ? "" : lastPlatformOf(h.code)) || "",
       raw: o.raw || "",                                       // 截图上的基金名称原文，用来核对有没有认错
       simple: !!simple
     };
@@ -15988,7 +16051,7 @@
         await applyTrade(
           d.kind === "sell" ? "卖出" : d.kind === "dividend" ? "分红" : "买入",
           h, d.date, nav, shares, confirmAmt, fee,
-          (d.note || "").slice(0, 50), disc, d.platform || null
+          (d.note || "").slice(0, 50), disc, isCash ? cashPlatformValue(d.platform) : (d.platform || null)
         );
         S.aiDataUrl = null;
         if (S.pendingDivId) {
@@ -16339,11 +16402,38 @@
         (move > 0 ? "+" : "") + money(move) + "</div></div>" +
         (disc > 0 ? '<div class="txdisc">福利抵扣 ' + money(disc) + " 元</div>" : "") +
         '<div class="txsub">' + esc(t.code) +
-        (t.platform ? " · " + esc(t.platform) : "") + "</div>" +
+        (t.platform ? " · " + esc(t.platform) : isCash ? " · 点此补填银行/平台" : "") + "</div>" +
         gridHtml + "</div>";
   }
 
-  /* 备注常用语：点选一下就填进输入框，填完还能手动改 */
+  // 只在本笔流水的 platform 存名称，留空不猜银行。常用项从当前账号流水取，不另存偏好。
+  function cashPlatformValue(value) {
+    return String(value || "").trim().replace(/\s+/g, " ") || null;
+  }
+
+  function cashPlatformInput(id, value) {
+    return '<div class="nw"><input id="' + id + '" type="text" autocomplete="off" maxlength="20"' +
+      ' aria-label="银行或平台名称" placeholder="如 招商银行" value="' + esc(value || "") + '">' +
+      '<button type="button" class="nw-btn" id="' + id + 'Pick" aria-label="选择银行或平台">▾</button></div>';
+  }
+
+  function bindCashPlatform(id, onChange) {
+    const input = $(id), pick = $(id + "Pick");
+    if (!input || !pick) return;
+    const sync = () => { if (onChange) onChange(input.value); };
+    input.oninput = input.onchange = sync;
+    pick.onclick = () => {
+      const recent = (S.txs || []).filter(t => t.code === "CASH" && t.platform)
+        .sort(ledgerOrderDesc).map(t => cashPlatformValue(t.platform));
+      const cur = cashPlatformValue(input.value);
+      const choices = new Set([cur, ...recent, "招商银行", "工商银行", "建设银行", "农业银行",
+        "中国银行", "交通银行", "邮储银行", "支付宝", "微信"]);
+      const items = [{ k: "", label: "不填" }];
+      choices.forEach(name => { if (name) items.push({ k: name, label: name }); });
+      openPickPop(pick, items, cur || "", value => { input.value = value; sync(); });
+    };
+  }
+
   /* 买基金的渠道：都是他自己用的那几个，加个「其他」兜底 */
   const PLATFORMS = ["支付宝", "天天基金", "京东金融", "蛋卷", "且慢", "银行"];
 
@@ -16442,8 +16532,7 @@
     if (!isCash && !isAdj) grid += fld(isDiv ? "再投净值" : "确认净值", numI("txNav", t.nav));
     if (!isCash && !isDiv && !isAdj) grid += fld("手续费", numI("txFee", t.fee || 0));
     if (!isCash && !isSell && !isDiv && !isAdj) grid += fld("福利抵扣", numI("txDisc", disc0 > 0 ? disc0 : "", "没有就留空"));
-    /* 备注放在「平台」右边，同一行两格；现金没有平台，就自己占一整行。
-       框里的「常用 ▾」点开就是常用语列表，不再单占一行 */
+    /* 基金的备注和平台并排，现金的银行与记账份额并排，备注占一整行。 */
     const noteInput = '<div class="nw"><input id="txNote" type="text" value="' + esc(txNote(t)) +
       '" placeholder="可留空"><button type="button" class="nw-btn" id="txNotePick" aria-label="选常用语">' +
       '<svg width="11" height="7" viewBox="0 0 11 7"><path d="M1 1l4.5 4.5L10 1" fill="none" ' +
@@ -16462,7 +16551,8 @@
           esc(x) + "</option>").join("") +
         "</select>") + fld("备注", noteInput);
     } else {
-      grid += fld("备注", noteInput, true);
+      grid += fld("银行/平台（选填）", cashPlatformInput("txPlat", t.platform)) +
+        fld("备注", noteInput, true);
     }
 
     $("view").innerHTML =
@@ -16470,17 +16560,21 @@
       '<div class="teh-t"><b>' + esc(t.name || t.code) + "</b>" +
       '<span class="tag' + (isSell ? " gray" : "") + '">' + esc(tagText) + "</span></div>" +
       '<div class="mini-note" style="margin:3px 0 0">' + esc(t.code) +
-      " · 改完按流水重算这只基金的份额和成本</div>" +
+        (isCash ? " · 银行或平台仅标记本笔，不拆分余额" : " · 改完按流水重算这只基金的份额和成本") + "</div>" +
       "</div>" +
       '<div class="card" style="padding:13px 14px">' +
       '<div class="f2">' + grid + "</div>" +
       '<div class="mini-note" id="txPay" style="margin:11px 0 0"></div>' +
       '<div class="err" id="etErr"></div>' +
-      '<button class="btn btn-primary btn-block" id="etSave" style="margin-top:8px">保存并重算</button>' +
+        '<button class="btn btn-primary btn-block" id="etSave" style="margin-top:8px">' +
+          (isCash ? "保存" : "保存并重算") + "</button>" +
       '<button class="btn btn-ghost btn-block" id="etDel" style="margin-top:8px;color:#B91C1C">删除这笔</button>' +
       "</div>";
 
     const g = (id) => (($(id) || {}).value || "");
+    const cashFields = ["txDate", "txAmount", "txShares", "txNote"];
+    const initialCash = isCash ? cashFields.map(g) : null;
+    if (isCash) bindCashPlatform("txPlat");
     const recalc = () => {
       const el = $("txPay");
       if (!el) return;
@@ -16533,7 +16627,9 @@
       const dc = +(Number(g("txDisc")) || 0).toFixed(2);
       if (fe < 0 || dc < 0) { $("etErr").textContent = "手续费和福利抵扣不能是负数"; return; }
       if (!isAdj && !a && !sh) { $("etErr").textContent = "金额和份额至少要有一个"; return; }
-      if (t.trade_type === "卖出") {
+      // 只补填、改名或清空银行时，保留原始金额、日期、备注等，不回写账务字段。
+      const bankOnly = isCash && cashFields.every((id, i) => g(id) === initialCash[i]);
+      if (!bankOnly && t.trade_type === "卖出") {
         const maxSh = sharesBeforeTrade(t.code, dateV, t);
         if (sh > maxSh + 0.001) {
           $("etErr").textContent = "这笔卖出 " + n2(sh) + " 份，但那天之前只持有 " + n2(maxSh) + " 份";
@@ -16541,12 +16637,12 @@
         }
       }
       try {
-        btn.disabled = true; btn.textContent = "重算中…";
-        const patch = {
+        btn.disabled = true; btn.textContent = bankOnly ? "保存中…" : "重算中…";
+        const platform = isCash ? cashPlatformValue(g("txPlat")) : (g("txPlat") || lastPlatformOf(t.code) || null);
+        const patch = bankOnly ? { platform } : {
           trade_date: dateV, amount: a, shares: sh, fee: fe,
           nav: isAdj ? null : (nv || null),
-          /* 没选就沿用它上次的平台：这样「只改了金额」的一次保存，也不会把平台清空 */
-          platform: isCash ? null : (g("txPlat") || lastPlatformOf(t.code) || null),
+          platform,
           note: noteWithDisc(g("txNote"), dc)
         };
         await Cloud.update("transactions", patch, t.id);
@@ -16558,6 +16654,7 @@
         S.txEditFrom = null;
         S.txHi = [String(t.id)];        // 回到列表时高亮刚改的这条
         render();
+        if (bankOnly) { flash("已保存银行/平台信息"); return; }
         flash("已保存，持仓按流水重算");
         try {
           await rebuildHoldings({ apply: true });
@@ -16572,7 +16669,7 @@
         }
       } catch (e) {
         $("etErr").textContent = e.message;   // 只有更新请求本身失败才到这里
-        btn.disabled = false; btn.textContent = "保存并重算";
+        btn.disabled = false; btn.textContent = isCash ? "保存" : "保存并重算";
       }
     };
 
@@ -17536,7 +17633,7 @@
       '<span class="txqico"><svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" ' +
       'stroke-width="1.7" stroke-linecap="round"><circle cx="6.2" cy="6.2" r="4.4"/><path d="M9.5 9.5L12 12"/></svg></span>' +
       '<input id="txQ" class="txq" type="search" enterkeyhint="search" autocomplete="off" ' +
-      'placeholder="搜索" value="' + esc(q0) + '">' +
+      'placeholder="' + (ff === "cash" ? "搜索银行、平台或备注" : "搜索") + '" value="' + esc(q0) + '">' +
       '<button class="txqclr' + (q0 ? " on" : "") + '" id="txQClear" type="button" aria-label="清空">✕</button>' +
       "</div>" +
       "</div>" +
@@ -17706,7 +17803,8 @@
     if (tx.length) {
       out.push("【最近 " + tx.length + " 笔交易】" + tx.map((x) =>
         String(x.trade_date).slice(5, 10) + " " + x.trade_type + " " + x.code + " " + money(x.amount) + "元" +
-        (Number(x.shares) ? "／" + n2(x.shares) + "份" : "") + (x.platform ? "（" + x.platform + "）" : "")).join("；"));
+        (Number(x.shares) ? "／" + n2(x.shares) + "份" : "") +
+        (x.code !== "CASH" && x.platform ? "（" + x.platform + "）" : "")).join("；"));
     }
 
     /* 只列「快要碰到 / 已经碰到」的线，全列一遍反而淹掉重点 */
@@ -18340,12 +18438,27 @@
         Number(x.fee) || 0, String(x.platform || ""),
         String(x.created_at || "")
       ].join("|");
+      // 先一对一认出同一账号已存在的原始现金流水。银行名可补填或清空，
+      // 恢复旧备份不能重复记钱。其余记录仍按平台、金额及时间逐笔计数。
+      const cashById = new Map((S.txs || []).filter(x => x.code === "CASH" && x.id != null &&
+        x.created_at && x.owner_id).map(x => [String(x.id), x]));
+      const matched = new Set();
+      const 源 = (pack.transactions || []).filter(x => {
+        if (!x || !x.code || !x.trade_date) return false;
+        const cur = x.code === "CASH" && x.id != null && cashById.get(String(x.id));
+        if (!cur || matched.has(cur) || cur.owner_id !== x.owner_id ||
+            key(cur) !== key({ ...x, platform: cur.platform })) return true;
+        matched.add(cur);
+        return false;
+      });
       /* 库里现有：按 key 计次 */
       const 有 = {};
-      (S.txs || []).forEach((x) => { const k = key(x); 有[k] = (有[k] || 0) + 1; });
+      (S.txs || []).forEach((x) => {
+        if (matched.has(x)) return;
+        const k = key(x); 有[k] = (有[k] || 0) + 1;
+      });
       /* 备份：按 key 分组，算出每个 key 要补几笔 */
       const 需 = {};
-      const 源 = (pack.transactions || []).filter((x) => x && x.code && x.trade_date);
       源.forEach((x) => { const k = key(x); (需[k] = 需[k] || { n: 0, list: [] }).n++; 需[k].list.push(x); });
 
       const add = [];
