@@ -109,10 +109,13 @@
     onAuthChange: (fn) => cloud.auth.onAuthStateChange(fn),
 
     /* ---------- 数据库 ---------- */
-    async select(table, build) {
-      let q = cloud.database.from(table).select("*");
+    async select(table, build, meta) {
+      let q = cloud.database.from(table).select("*", meta ? { count: "exact" } : undefined);
       if (build) q = build(q);
-      return unwrap(await q);
+      const result = await q;
+      const rows = unwrap(result);
+      if (meta && Number.isSafeInteger(result.count)) meta.count = result.count;
+      return rows;
     },
     async insert(table, rows) {
       await ensureToken();
