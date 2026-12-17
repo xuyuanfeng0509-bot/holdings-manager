@@ -167,8 +167,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.351";
-  const APP_BUILD = "2.10.351";
+  const APP_VER = "v2.10.354";
+  const APP_BUILD = "2.10.354";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -2408,15 +2408,137 @@
      避免每个图表实例都往上叠监听），里面判断当前是不是在行情页。 */
   let qEndTimer = null;
   const onQuoteTouchEnd = () => {
-    if (S.page !== "quote") return;
+    if (S.page !== "quote" || S.lastChart?.__isKLine) return;
     clearTimeout(qEndTimer);
     qEndTimer = setTimeout(() => {
-      if (S.page !== "quote") return;
+      if (S.page !== "quote" || S.lastChart?.__isKLine) return;
       try { if (S.lastChart && S.lastChart.__qClear) S.lastChart.__qClear(); } catch (e) {}
     }, 500);
   };
   document.addEventListener("touchend", onQuoteTouchEnd, true);
   document.addEventListener("touchcancel", onQuoteTouchEnd, true);
+
+  // 限行情详情主图。按下时不画线，第一次明确移动时锁定本次手势，静止不触发。
+  function bindKChartGestures(g) {
+    const holdMs = 500, slop = 6;
+    const valid = () => g.ok && S.page === "quote" && g.q === S.qCode && g.mode === S.qMode &&
+      g.ch === S.lastChart && g.dom?.isConnected && !g.ch.isDisposed();
+    const inside = e => valid() && g.dom.contains(e.target);
+    const isTouch = e => e.touches != null;
+    const cancel = () => {
+      if (g.pan) clearTimeout(g.pan.timer);
+      g.pan = null;
+      if (g.ch) g.ch.__kFixR = null;
+    };
+    const clear = () => {
+      const ch = g.ch;
+      clearTimeout(ch.__qT);
+      if (ch.__qCur != null && !ch.isDisposed()) ch.__qClear();
+    };
+    g.reset = () => {
+      cancel();
+      if (g.ok && g.ch) clearTimeout(g.ch.__qT);
+    };
+    const zoom = () => {
+      const z = g.ch.__kZoom;
+      return z && z.q === g.q && z.mode === g.mode ? z : g.ch.__kCtx;
+    };
+    const start = e => {
+      const touch = isTouch(e);
+      if (!touch && (e.button !== 0 || e.sourceCapabilities?.firesTouchEvents || g.pan?.touch)) return;
+      const pinch = touch && e.touches.length > 1;
+      const owned = g.pan && valid();
+      if (pinch) cancel();
+      if (!inside(e) && !(pinch && owned)) return;
+      cancel();
+      clear();
+      const z = zoom();
+      if (pinch) {
+        // 第二指介入即取消待定、平移或游标，保留 ECharts 原生捏合与右端锚点。
+        const end = Math.round((z.end ?? 100) / 100 * (g.n - 1));
+        g.ch.__kFixR = Math.max(0, Math.min(g.n - 1, end));
+        g.ch.__kFixN = null;
+        return;
+      }
+      const t = touch ? e.touches[0] : e;
+      const r = g.dom.getBoundingClientRect();
+      if (!t || !r.width || !r.height) return;
+      const y = (t.clientY - r.top) * g.ch.getHeight() / r.height;
+      if (t.clientX < r.left || t.clientX >= r.right || y < 8 || y >= 8 + g.ch.__kMainH) return;
+      g.pan = {touch, id:t.identifier, mode:"pending", time:e.timeStamp, x:t.clientX, y:t.clientY,
+        width:r.width, start:z.start ?? 0, end:z.end ?? 100, timer:0, next:null, last:null};
+    };
+    const flush = p => {
+      if (g.pan !== p || !valid()) return;
+      p.timer = 0;
+      const range = p.next;
+      p.next = null;
+      if (!range || (p.last && Math.abs(p.last.start - range.start) < .01)) return;
+      p.last = range;
+      g.ch.dispatchAction({type:"dataZoom", dataZoomIndex:0, ...range});
+    };
+    const move = e => {
+      const p = g.pan;
+      if (!p || p.touch !== isTouch(e)) return;
+      if (!valid() || (p.touch ? e.touches.length !== 1 : !(e.buttons & 1))) { cancel(); return; }
+      const t = p.touch ? e.touches[0] : e;
+      if (p.touch && p.id !== t.identifier) { cancel(); return; }
+      const dx = t.clientX - p.x, dy = t.clientY - p.y;
+      if (p.mode === "pending") {
+        const held = e.timeStamp - p.time >= holdMs;
+        if (Math.hypot(dx,dy) < (held ? 3 : slop)) return; // 允许按住时的小幅抖动
+        if (held) p.mode = "cursor";
+        else if (Math.abs(dx) > Math.abs(dy)) p.mode = "pan";
+        else { cancel(); return; }
+      }
+      if (p.mode === "cursor") {
+        const r = g.dom.getBoundingClientRect();
+        if (!r.width) return;
+        const x = (t.clientX - r.left) * g.ch.getWidth() / r.width;
+        const pos = g.ch.convertFromPixel({xAxisIndex:0},Math.max(0, Math.min(g.ch.getWidth()-1,x)));
+        if (!Number.isFinite(pos)) return;
+        const i = g.ch.__qIndex(pos);
+        if (i != null && i !== g.ch.__qCur) g.ch.__qSet(i);
+        return;
+      }
+      const span = p.end - p.start;
+      if (!(span > 0 && span < 100)) return;
+      const left = Math.max(0, Math.min(100 - span, p.start - dx * span / p.width));
+      // 手指向右看更早的数据。沿用 40ms 节流，松手时补发最后一段位移。
+      p.next = {start:left, end:left + span};
+      if (!p.timer) p.timer = setTimeout(() => flush(p),40);
+    };
+    const end = e => {
+      const p = g.pan;
+      if (!p || p.touch !== isTouch(e)) {
+        if (isTouch(e) && g.ok && g.ch) g.ch.__kFixR = null;
+        return;
+      }
+      if (valid()) {
+        clearTimeout(p.timer);
+        if (p.mode === "pan") flush(p);
+        if (p.mode === "cursor") {
+          const ch = g.ch;
+          ch.__qT = setTimeout(() => {
+            if (ch === g.ch && valid() && !g.pan) clear();
+          },500);
+        }
+      }
+      cancel();
+    };
+    const interrupt = () => {
+      if (valid()) clear();
+      cancel();
+    };
+    const options = {passive:true,capture:true};
+    for (const name of ["touchstart","mousedown"]) document.addEventListener(name,start,options);
+    for (const name of ["touchmove","mousemove"]) document.addEventListener(name,move,options);
+    for (const name of ["touchend","mouseup"]) document.addEventListener(name,end,options);
+    document.addEventListener("touchcancel",interrupt,options);
+    window.addEventListener("blur",interrupt);
+    document.addEventListener("visibilitychange",() => { if (document.hidden) interrupt(); });
+    document.addEventListener("contextmenu",e => { if (inside(e) && g.pan?.touch) e.preventDefault(); },true);
+  }
 
   /* 行情页左右滑动换上一只 / 下一只。挂 document 上 —— 整屏任意位置都能滑，
      只有图表区域让出来给十字线。具体翻到哪一只由 renderQuotePage 每次塞进来的
@@ -3404,13 +3526,8 @@
          "null (reading 'offsetWidth')"（调用栈在 echarts 内部的 getSize）。
          竖线改用 markLine 自己画，见下面的 cursorLine。 */
       tooltip: { show: false },
-      /* K 线手势（2026-12-04 用户定）：
-           · 单指拖动 → 游标十字线（看读数）
-           · 双指捏合 → 缩放
-           · 双指并排滑动 → 平移时间轴（ECharts 没有这个手势，自己实现，见 __qBound 段）
-         分时和五日不开 —— 那两张的 X 轴是固定时间槽位（含午休留白、右侧还没走完），
-         缩放平移会把这两层信息搅乱，而且分时每 3 秒重画一次，状态很难保住。
-         moveOnMouseMove 必须关：单指要留给游标，不能被 dataZoom 抢走。 */
+      /* K 线主图由 bindKChartGestures 区分横拖与按住 0.5 秒后移动。
+         关闭库自带的单指平移，避免与游标竞争。分时和五日仍用固定时间槽。 */
       dataZoom: isK ? [{
         type: "inside", xAxisIndex: [0, 1], filterMode: "filter",
         zoomOnMouseWheel: true, moveOnMouseMove: false, moveOnMouseWheel: false,
@@ -3508,13 +3625,20 @@
     /* K 线缩放保持全量纵轴，捏合时同一根蜡烛的高度不变。 */
     if (!ch.__kCtx || ch.__kCtx.q !== q) ch.__kFit = false;
     ch.__kCtx = { q: S.qCode, mode: mode, start: zStart, end: zEnd };
-    /* 手势状态必须每次渲染都刷：缓存与开关都跟着当前模式走。
-       遮罩只在 K 线显示（淡橙底提示哪块能拖），其它模式隐藏。 */
+    /* 同一实例可从分时切换至日、周、月 K。事件只绑定一次，手势范围随重绘更新。 */
     (function syncPanState() {
       /* 上一次渲染排的「切形态」计时器要清掉，否则它会在新实例上跑旧闭包 */
       if (ch.__kModeT) { clearTimeout(ch.__kModeT); ch.__kModeT = 0; }
       /* 只同步状态，不建任何 DOM —— 手势走 document 捕获，不需要盖一层元素 */
       const G = (window.__qp = window.__qp || {});
+      if ((G.ok || isK) && (G.ch !== ch || G.q !== q || G.mode !== mode || G.n !== xs.length)) {
+        G.reset?.();
+        clearTimeout(ch.__qT);
+        ch.__qCur = null;
+      }
+      ch.__isKLine = isK;
+      G.q = q;
+      G.mode = mode;
       G.ch = ch;
       G.dom = ch.getDom();
       G.ok = !!isK;
@@ -3728,10 +3852,10 @@
       ch.__qBound = true;
       const zr = ch.getZr();
       const onMove = (e) => {
+        // K 线只从主图的长按移动入口画游标，忽略悬停和触屏合成的 mousemove。
+        if (ch.__isKLine) return;
         /* 双指捏合是缩放手势，这时不能画游标 —— 否则竖线会钉在其中一根手指上乱跳 */
         if (e.touches && e.touches.length > 1) return;
-        /* document 那边正在做平移，就别同时画游标 */
-        if (window.__qp && window.__qp.pan) return;
         const px = e.zrX != null ? e.zrX : e.offsetX;
         const py = e.zrY != null ? e.zrY : e.offsetY;
         if (px == null || isNaN(px)) return;
@@ -3753,15 +3877,16 @@
          ⚠️ 光挂 zr 的 touchend 不够：手指滑出图表边界时事件不会回到画布上，
          十字线就永远钉在最后那个位置。所以 touchcancel 和 document 级都补上。 */
       const onEnd = () => {
-        if (S.page !== "quote" || S.qCode !== q) return;
+        if (ch.__isKLine || S.page !== "quote" || S.qCode !== q) return;
         clearTimeout(ch.__qT);
         ch.__qT = setTimeout(() => { if (ch.__qClear) ch.__qClear(); }, 500);
       };
       zr.on("touchend", onEnd);
       zr.on("touchcancel", onEnd);
       zr.on("touchmove", () => { clearTimeout(ch.__qT); });
-      zr.on("mouseout", () => { if (ch.__qClear) ch.__qClear(); });
-      ch.on("globalout", () => { if (ch.__qClear) ch.__qClear(); });
+      const onOut = () => { if (!ch.__isKLine && ch.__qClear) ch.__qClear(); };
+      zr.on("mouseout", onOut);
+      ch.on("globalout", onOut);
       /* 缩放：记住区间，重画时还原。仅在开启「放大走势」后按可见区间调整纵轴。 */
       /* 数据缩放：除了记住区间，还要处理「右端锚点」。
          原生 pinch 是以两指中心为锚的，缩放时右边界会跟着漂。
@@ -3801,138 +3926,9 @@
         }
         if (ch.__kSync) ch.__kSync(b.start, b.end);
       });
-      /* ---------- 量柱区平移：document 捕获阶段接手势 ----------
-         手势状态（window.__qp）不在这里更新 —— 这块 if (!ch.__qBound) 只跑一次，
-         首次进页面默认是「分时」(isK=false)，之后切到日K 就再也刷不新，
-         手势会永远失效。这是改了五版都没反应的真因。
-         现在状态交给每次渲染都执行的那段（见上面 ch.__kCtx 附近）。 */
-
       if (!window.__qpBound) {
         window.__qpBound = true;
-        const panOf = () => (window.__qp && window.__qp.pan) || null;
-        const setPan = (v) => { if (window.__qp) window.__qp.pan = v; };
-
-        /* 一次手势只认一个模式：
-             PAN  —— 单指、落点在量柱和时间轴区域
-             ZOOM —— 双指，落点不限
-           两者都在捕获阶段处理，物理上互斥，不会抢同一组 start/end */
-        const gOf = () => window.__qp || {};
-        const docStart = (e) => {
-          setPan(null);
-          const g = window.__qp;
-          if (!g || !g.ok || !g.ch || !g.dom) return;
-          if (S.page !== "quote") return;
-          const ts = e.touches;
-          if (!ts || !ts.length) return;
-          const r = g.dom.getBoundingClientRect();
-          if (!r.height) return;
-          const z = (g.ch.__kZoom && g.ch.__kZoom.start != null) ? g.ch.__kZoom : (g.ch.__kCtx || {});
-
-          /* ---- 双指：缩放仍交给 ECharts 原生 pinch，但把右端记下来，
-                  缩放过程中再把它拉回去（见 datazoom 监听里的 kFixR）---- */
-          if (ts.length >= 2) {
-            const gz = window.__qp;
-            if (gz && gz.ch && gz.ok && gz.n > 1) {
-              const zz = (gz.ch.__kZoom && gz.ch.__kZoom.end != null)
-                ? gz.ch.__kZoom : (gz.ch.__kCtx || {});
-              const eIdx = Math.round((zz.end != null ? zz.end : 100) / 100 * (gz.n - 1));
-              gz.ch.__kFixR = Math.max(0, Math.min(gz.n - 1, eIdx));
-              gz.ch.__kFixN = null;
-            }
-            return;
-          }
-
-          /* ---- 单指：只在下方量柱区平移 ---- */
-          const t = ts[0];
-          if (t.clientY - r.top < 8 + g.ch.__kMainH) return;   // 主图区只看游标，量柱区平移
-          setPan({
-            mode: "pan",
-            x0: t.clientX,
-            start: z.start != null ? z.start : 0,
-            end: z.end != null ? z.end : 100,
-            w: r.width || 350,
-            tm: 0,
-            next: null,
-            last: null,
-            active: false
-          });
-        };
-
-        const docMove = (e) => {
-          const pan = panOf();
-          if (!pan) return;
-          const ts = e.touches;
-          if (!ts || !ts.length) return;
-          const span0 = pan.end - pan.start;
-          if (!(span0 > 0) || pan.w <= 0) return;
-
-          let ns, ne;
-
-          {
-            if (ts.length > 1) return;
-            /* 手指向右 → 想看更早的 → 视口左移 → start 减小 */
-            const dx = (ts[0].clientX - pan.x0) * span0 / pan.w;
-            ns = pan.start - dx;
-            ne = pan.end - dx;
-          }
-
-          if (ns < 0) { ne -= ns; ns = 0; }
-          if (ne > 100) { ns -= (ne - 100); ne = 100; }
-          ns = Math.max(0, ns); ne = Math.min(100, ne);
-          if (!(ne - ns > 0.1)) return;
-
-          /* 节流 40ms（用户 2026-12-04 给的方向：20~100ms 防抖节流）。
-             原来用 requestAnimationFrame，等于每 16ms 就派发一次 ——
-             缩放时 ECharts 每次都要重算坐标轴、重排系列、重绘整张画布，
-             60fps 下根本压不住，掉帧表现成「抖」。
-             改成 40ms（约 25fps）派发一次：手上还是跟得住的，
-             但重绘次数降到原来的四成，节奏稳得多。 */
-          if (pan.last &&
-              Math.abs(pan.last.start - ns) < 0.01 && Math.abs(pan.last.end - ne) < 0.01) {
-            return;                                   // 位置没实质变化，不白画一帧
-          }
-          pan.next = { start: ns, end: ne };
-          if (pan.tm) return;
-          pan.tm = setTimeout(() => {
-            const cur = panOf();
-            if (!cur) return;
-            cur.tm = 0;
-            const gg = cur.next;
-            cur.next = null;
-            if (!gg) return;
-            cur.last = gg;
-            try {
-              gOf().ch.dispatchAction({ type: "dataZoom", dataZoomIndex: 0,
-                                        start: gg.start, end: gg.end });
-            } catch (e5) {}
-          }, 40);
-        };
-
-        const docEnd = () => {
-          const gz0 = window.__qp;
-          if (gz0 && gz0.ch) gz0.ch.__kFixR = null;   // 松手，右端不再锁定
-          const pan = panOf();
-          if (pan) {
-            if (pan.tm) { clearTimeout(pan.tm); pan.tm = 0; }
-            /* 松手时最后那段位移可能还压着没派发，补一次，否则会差一截 */
-            if (pan.next) {
-              const g = pan.next;
-              pan.next = null;
-              try {
-                const act = { type: "dataZoom", dataZoomIndex: 0 };
-                if (g.startValue != null) { act.startValue = g.startValue; act.endValue = g.endValue; }
-                else { act.start = g.start; act.end = g.end; }
-                gOf().ch.dispatchAction(act);
-              } catch (e5) {}
-            }
-          }
-          setPan(null);
-        };
-
-        document.addEventListener("touchstart", docStart, { passive: true, capture: true });
-        document.addEventListener("touchmove", docMove, { passive: true, capture: true });
-        document.addEventListener("touchend", docEnd, { passive: true, capture: true });
-        document.addEventListener("touchcancel", docEnd, { passive: true, capture: true });
+        bindKChartGestures(window.__qp);
       }
 
       /* 双击回全貌（桌面端顺手）；手机上反向捏合就行 */
@@ -19839,8 +19835,8 @@
       "自选 → 右上角放大镜，输入名称或代码，核对市场后添加。",()=>openWatchAdd()],
     ["multi","多股同列","多图同屏 多股同屏 同屏对比 同屏看 多图对比",
       "自选 → 多股同列。在同一屏幕比较多个标的的走势，可点进单只行情。",()=>{S.mMode="minute";S.mCache={};servicePage("multi");}],
-    ["kline","K 线说明","K线 阳线 阴线 固定纵轴 放大走势 收盘价颜色",
-      "自选 → 点标的 → 日 K、周 K 或月 K。蜡烛按本期开收着色，红实心为阳，绿空心为阴。底部收盘数字与上一期收盘比较，平盘或无前收用默认色。点「放大走势」可按可见区间缩放。",()=>serviceTab("watch"),"打开自选"],
+    ["kline","K 线说明","K线 阳线 阴线 固定纵轴 放大走势 收盘价颜色 K线平移 K线滑动 K线游标 十字游标 十字线",
+      "自选 → 点标的 → 日 K、周 K 或月 K。在主图左右滑动查看历史，按住 0.5 秒再滑动查看十字游标。成交量区不再拖动时间轴。双指捏合缩放，点「放大走势」可按可见区间调整纵轴。蜡烛按本期开收着色，红实心为阳，绿空心为阴。底部收盘数字与上一期收盘比较，平盘或无前收用默认色。",()=>serviceTab("watch"),"打开自选"],
     ["news","信息与公告","公告 信息页 消息中心 已读",
       "信息 → 公告，可点开查看详情。「全部标为已读」还会处理提醒，操作前请先检查。",()=>serviceTab("alerts","notice")],
     ["div","分红记录","分红到账 分红没到 分红未到 分红 分红再投资 红利再投",

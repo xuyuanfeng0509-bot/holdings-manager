@@ -666,7 +666,8 @@ body{overscroll-behavior-y:contain}
 .qlegs .qleg i.l-pre{background:repeating-linear-gradient(90deg,#8FA0B5 0 3px,rgba(143,160,181,0) 3px 5px)}
 .qchart{height:214px;width:100%;touch-action:none}   /* 双指手势归自己处理，别让浏览器抢去缩放页面 */
 /* 还没拿到分时（场外基金 / 没数据）时别杵一块 228px 的空图 */
-.qchart.kline{height:282px}
+.qchart.kline{height:282px;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;cursor:grab}
+.qchart.kline:active{cursor:grabbing}
 .qchart.pending{height:88px}
 .qmsg{font-size:11px;color:var(--text3);text-align:center;padding:2px 0 4px}
 .qmsg:empty{display:none}
@@ -1438,7 +1439,7 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .tierchip.on b{color:var(--blue)}
 /* 配置页沿用墨橙概览和白色明细，表头上下两行分别对应每个数值。 */
 .ink-secondary[data-ink="config"]{padding-top:0!important}
-.ink-hero.cfg-summary{padding:3px max(18px,var(--pad)) 35px}
+.ink-hero.cfg-summary{padding:3px max(18px,var(--pad)) 16px}
 .cfg-summary-top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
 .cfg-summary .ink-big{font-size:clamp(25px,7.8vw,32px)}
 .cfg-tier{display:flex;align-items:center;gap:6px;border:1px solid #ffffff32;border-radius:11px;
@@ -1448,8 +1449,7 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .cfg-cash{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 4px;font-size:12px;color:#cbd4e3;line-height:1.5;margin-top:7px}
 .cfg-cash b{font:500 13px var(--ink-number);color:#fff;overflow-wrap:anywhere}
 .cfg-cash span{border-left:1px solid #ffffff40;padding-left:10px;margin-left:6px;line-height:1.1}
-.cfg-sheet{position:relative;margin:-19px calc(-1 * var(--pad)) 0;background:white;border-radius:19px 19px 0 0;
-  --cfg-pad:max(var(--pad),14px);--cfg-num:clamp(12px,3.6vw,15px);--cfg-sub:clamp(11px,3.1vw,13px)}
+.cfg-sheet{--cfg-pad:max(var(--pad),14px);--cfg-num:clamp(12px,3.6vw,15px);--cfg-sub:clamp(11px,3.1vw,13px)}
 .cfg-heading{padding:0 var(--cfg-pad);min-height:46px;display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600}
 .cfg-heading::before{content:"";width:3px;height:14px;border-radius:3px;background:#fa782e}
 .cfg-heading button{margin-left:auto;border:none;background:none;color:#b84c13;min-height:40px;padding:0 0 0 10px;font-size:12px;cursor:pointer}
@@ -2030,7 +2030,9 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 /* 墨橙版。行情图表沿用原尺寸和样式。 */
 :root{--ink-bar:linear-gradient(110deg,#141c2a,#202b3d 66%,#222a38);--ink-number:"Bahnschrift","DIN Alternate",Roboto,Arial,sans-serif;--ink-muted:#758196;--ink-edge:#e9edf3}
 .ink-icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex:none}
-.topbar[data-ink]:not([data-ink=""]){background:var(--ink-bar);border:none}
+/* 主导航和子页共用墨色顶栏。细线画在栏内，吸顶和安全区高度不变。 */
+.topbar[data-ink]:not([data-ink=""]){background:#101a2b;border:none}
+.topbar[data-ink]:not([data-ink=""])::after{content:"";position:absolute;inset:auto 0 0;height:1px;background:rgba(210,224,245,.2);pointer-events:none}
 .topbar[data-ink]:not([data-ink=""]) .top-act{background:transparent}
 .topbar.ink-primary:not([data-ink="me"]) h1{display:flex;align-items:center;font-size:19px;gap:8px}
 .topbar.ink-primary:not([data-ink="me"]) h1:before{content:"";width:23px;height:23px;background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2223%22%20height%3D%2223%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20d%3D%22M1%2012%2012%202l10%204-11%2010Z%22%20fill%3D%22%23ffb56f%22%2F%3E%3Cpath%20d%3D%22M1%2012%2011%2016%2022%206v6L11%2022%201%2018Z%22%20fill%3D%22%23fe6927%22%2F%3E%3Cpath%20fill%3D%22%23ff9549%22%20d%3D%22M11%2016%2022%206v6L11%2022Z%22%2F%3E%3Cpath%20d%3D%22M5%2013.5%2016%203.5%22%20stroke%3D%22%23fff8ed%22%20stroke-width%3D%221.6%22%2F%3E%3C%2Fsvg%3E") center/contain no-repeat}
@@ -2047,12 +2049,16 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .tab .ti svg{width:22px;height:22px}
 .tab.on .ink-icon{fill:#ffe3d0;stroke-width:2}
 .tab{padding:10px 0 9px}
-.wrap[data-ink]{font-variant-numeric:tabular-nums}
+.wrap[data-ink]{
+  --ink-curve:18px;--ink-bottom:0 0 var(--ink-curve) var(--ink-curve);
+  --ink-lift:0 4px 8px -5px #101a2b55;
+  font-variant-numeric:tabular-nums}
 .wrap[data-ink]:not(.ink-secondary),.ink-secondary:is([data-ink="detail"],[data-ink="tx"],[data-ink="cum"],[data-ink="review"],[data-ink="week"],[data-ink="cumonly"],[data-ink="pnl"],[data-ink="closed"]){padding-top:0!important}
 .ink-hero,.ink-news,.ink-search-area,.wrap[data-ink="watch"] .hidx-card,.wrap[data-ink="quote"] .qtop{
-  background:var(--ink-bar);margin:0 calc(-1 * var(--pad));color:white;position:relative;isolation:isolate;overflow:hidden;border:none;border-radius:0;box-shadow:none}
+  background:var(--ink-bar);margin:0 calc(-1 * var(--pad));color:white;position:relative;isolation:isolate;overflow:hidden;
+  border:none;border-radius:var(--ink-bottom);box-shadow:var(--ink-lift);z-index:1}
 .ink-hero,.ink-news,.ink-hero button{--up:#ff6762;--down:#48d791;--text3:#b7c3d1}
-.ink-hero{padding:6px max(18px,var(--pad)) 36px}
+.ink-hero{padding:6px max(18px,var(--pad)) 17px}
 .ink-wave{position:absolute;top:-33px;right:0;width:100%;height:218px;z-index:-1;pointer-events:none;mask-image:linear-gradient(90deg,transparent 45%,#000 80%);-webkit-mask-image:linear-gradient(90deg,transparent 45%,#000 80%)}
 .ink-hero:before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 30% 36% at 91% 28%,#ce662b48,transparent);z-index:-2}
 .ink-heading{display:flex;gap:6px;align-items:center;font-size:12px;color:#ced7e2;min-height:26px;overflow-wrap:anywhere}
@@ -2068,10 +2074,15 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .ink-metric>span{color:#bfc9d7}
 .ink-metric>b{font:450 clamp(13px,4.4vw,18px)/1.18 var(--ink-number);display:block;margin-top:4px}
 .ink-metric>small{font:400 11px var(--ink-number);color:#d4dde9}
-.ink-positions,.ink-shortcuts,.wrap[data-ink="watch"] .wtcard,.ink-tabs{
-  position:relative;background:white;margin:-19px calc(-1 * var(--pad)) 0;border-radius:19px 19px 0 0}
-.ink-positions{--inset:max(14px,var(--pad));padding:0 var(--inset) 3px}
-.ink-hlist{position:sticky;top:var(--tb,58px);z-index:10;background:#fff;margin:0 calc(-1 * var(--inset));border-radius:19px 19px 0 0}
+/* 通栏白底的上圆角藏在深色概览下。透明顶边抵消上移，不移动内容或裁剪吸顶表头。 */
+.ink-positions,.ink-shortcuts,.wrap[data-ink="watch"] .wtcard,.ink-tabs,.cfg-sheet{
+  --ink-overlap:5px;position:relative;background:white;
+  margin:calc(-1 * var(--ink-overlap)) calc(-1 * var(--pad)) 0;
+  border-top:var(--ink-overlap) solid transparent;border-radius:var(--ink-curve) var(--ink-curve) 0 0;
+  box-shadow:0 -2px 5px #14253a0c}
+.ink-positions{--inset:max(14px,var(--pad));padding:0 var(--inset) 3px;isolation:isolate}
+.ink-hlist{position:sticky;top:var(--tb,58px);z-index:10;background:#fff;margin:0 calc(-1 * var(--inset));
+  border-radius:inherit}
 .ink-hline{display:flex;align-items:center;justify-content:space-between;gap:10px;height:50px;padding:0 max(16px,var(--pad))}
 .ink-hline strong{font-size:16px;margin-right:auto}
 .ink-hline em{color:var(--blue);font:500 13px var(--ink-number)}
@@ -2119,13 +2130,13 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .ink-assets div.ink-columns{background:#f7f8fb;width:100%;margin:0;padding:8px var(--asset-pad);color:var(--ink-muted);font-size:11px}
 .ink-week{margin-top:10px;background:white;padding:1px 14px 12px;border-radius:14px}
 /* 设置：入口、分组与数据源 */
-.wrap[data-ink="settings"]:before{content:"";background:var(--ink-bar);display:block;margin:0 calc(-1 * var(--pad));height:34px}
-.ink-search-area{margin-top:-34px;padding:3px var(--pad) 34px}
+.ink-search-area{padding:9px var(--pad) 11px}
 .ink-search{display:flex;align-items:center;gap:9px;background:#ffffff19;border:1px solid #ffffff1c;height:41px;color:#c0c9d8;border-radius:12px;padding:0 12px}
 .ink-search input{height:100%;min-width:0;flex:1;background:transparent;border:none;font-size:13px;outline:0;color:white;color-scheme:dark}
 .ink-search:focus-within{border-color:#fca66a}
 .ink-search input::placeholder{color:#c8d1dd}
-.ink-settings{position:relative;margin:-17px 0 0}
+.ink-settings{position:relative}
+.ink-settings.ink-sub{padding-top:17px}
 .ink-panel,.ink-exit{background:white;border-radius:16px;overflow:hidden;box-shadow:0 2px 6px #24334a05}
 .ink-settings [hidden]{display:none!important}
 .ink-settings>.ink-panel+.ink-panel{margin-top:12px}
@@ -2177,14 +2188,15 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .wrap[data-ink="quote"] .qs b{font:425 13px var(--ink-number);color:white}
 .wrap[data-ink="quote"] .qh-l,.wrap[data-ink="watch"] .hidx{--text3:#c2cede}
 .wrap[data-ink="quote"] .qh-l :is(.qpx,.qch,.qch span),.wrap[data-ink="watch"] .hidx :is(.hv,.hc){filter:brightness(1.42) saturate(.82)}
-.wrap[data-ink="watch"] .hidx-card{padding:11px var(--pad) 40px}
+.wrap[data-ink="watch"] .hidx-card{padding:11px var(--pad) 21px}
 .wrap[data-ink="watch"] .hidx{gap:0}
 .wrap[data-ink="watch"] .hidx .hcard{border:0;background:transparent;box-shadow:none;border-radius:0;text-align:center;padding:0 4px}
 .wrap[data-ink="watch"] .hidx .hcard+.hcard{border-left:1px solid #ffffff29}
 .wrap[data-ink="watch"] .hidx .hn{font-size:12px;color:#d5dcea}
 .wrap[data-ink="watch"] .hidx .hv{font:460 18px var(--ink-number);margin:6px 0}
 .wrap[data-ink="watch"] .hidx .hc{font:425 12px var(--ink-number);display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
-.wrap[data-ink="watch"] .wtcard{padding:0 max(13px,var(--pad)) 4px;box-shadow:none}
+.wrap[data-ink="watch"] .wtcard{padding:0 max(13px,var(--pad)) 4px}
+.wrap[data-ink="watch"] .mini-note+.wtcard{--ink-overlap:0px;box-shadow:none}
 .wrap[data-ink="watch"] .wtcard .ink-hline{padding:0}
 .wrap[data-ink="watch"] .wt-row:not(.dragging){min-height:57px}
 .wrap[data-ink="watch"] .wt-head,.wrap[data-ink="watch"] .wt-row{padding-inline:0}
@@ -2196,7 +2208,7 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .wt-body:not(.edit) .wt-pct[data-trend=up]{background:#fff0ef}
 .wt-body:not(.edit) .wt-pct[data-trend=down]{background:#e9f9ef}
 .wtcard :is(.wt-pct,.wt-px,.wt-chg){font:450 clamp(11px,3.4vw,14px) var(--ink-number)}
-.ink-news{display:flex;align-items:center;justify-content:space-between;padding:8px max(17px,var(--pad)) 36px}
+.ink-news{display:flex;align-items:center;justify-content:space-between;padding:8px max(17px,var(--pad)) 17px}
 .ink-news strong{font-size:21px}
 .ink-news button:not([hidden]){font-size:12px;display:flex;align-items:center;gap:5px}
 .ink-news button:disabled{opacity:.6}
@@ -2245,11 +2257,11 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .ink-secondary .ink-banner{
   --text:#fff;--text2:#e0e6ef;--text3:#bdc9d8;--up:#ff7770;--down:#4ee3a0;
   position:relative;isolation:isolate;overflow:hidden;background:var(--ink-bar);color:white;
-  border:0;box-shadow:none;border-radius:0;margin:0 calc(-1 * var(--pad));padding:4px max(16px,var(--pad)) 20px}
+  border:0;box-shadow:var(--ink-lift);border-radius:var(--ink-bottom);margin:0 calc(-1 * var(--pad));padding:4px max(16px,var(--pad)) 20px}
 .ink-banner .ink-wave{opacity:.33;height:170px;top:-36px}
 
 /* 基金详情。头部五项共用一行，成本、市值等与可滚动的历史记录分开。 */
-.ink-secondary .fd-head{padding-bottom:32px}
+.ink-secondary .fd-head{padding-bottom:18px}
 .fd-head.ink-banner .fd-top{font:400 12px/1.5 var(--ink-number);flex-wrap:wrap;gap:3px 8px}
 .ink-banner .fd-navd{color:var(--text3);font:inherit}
 .ink-banner .fd-name{margin:6px 0 15px;font-size:19px;overflow-wrap:anywhere}
@@ -2258,7 +2270,6 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .ink-banner .fd-metrics b{font:500 clamp(12px,3.65vw,16px)/1.3 var(--ink-number);letter-spacing:-.25px;overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .ink-banner .fd-metrics .un{font-size:.76em;font-weight:400}
 .ink-banner .fd-metrics span{font-size:11px;text-align:left;text-align-last:auto;letter-spacing:0;margin-top:5px}
-.ink-secondary .fd-sheet{margin-top:-14px}
 .ink-secondary .nav-readout{grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:6px;color:var(--text3);font-size:11px}
 .ink-secondary .nav-readout>span{white-space:normal;overflow-wrap:anywhere;overflow:visible}
 .ink-secondary .nav-readout b{display:block;margin-top:3px;font:500 14px/1.2 var(--ink-number)}
@@ -2309,7 +2320,8 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 }
 
 /* 收益分析。金额与统计分行，统计值不会覆盖金额。 */
-.ink-secondary .rvbar{background:var(--ink-bar);margin:0 calc(-1 * var(--pad));padding:1px var(--pad) 12px;gap:5px}
+.ink-secondary .rvbar{background:var(--ink-bar);margin:0 calc(-1 * var(--pad));padding:6px var(--pad) 7px;gap:5px;
+  border-radius:var(--ink-bottom);box-shadow:var(--ink-lift)}
 .rvbar .seg.lg{gap:0;border-radius:12px;background:#ffffff16;padding:3px}
 .rvbar .seg.lg button{font-size:12px;padding:7px 11px;border-radius:9px;background:none;color:#d3dceb}
 .rvbar .seg.lg button.on{background:#fa762f;color:white;font-weight:600}
@@ -2413,7 +2425,8 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
   --wr-orange:#ec691d;--wr-deep:#ad490e;
   --wr-warm:#fff3e9;--wr-blue:#7085a6;
   --wr-up:#ff8674;--wr-white:#fcfdff;--wr-dim:#c3cddd;--wr-round:15px;
-  width:100%;margin:0 auto;background:var(--wr-paper);border-radius:21px;
+  /* 整张周报占满页面，正文内缩。概览展开到内边距内，不撑出滚动宽度。 */
+  width:auto;margin:0 calc(-1 * var(--pad));padding-inline:var(--pad);background:var(--wr-paper);border-radius:21px;
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   color:var(--wr-text);font-variant-numeric:tabular-nums;letter-spacing:0;
   box-shadow:0 5px 18px #15263b12,0 0 0 1px #8394a52b;padding-bottom:12px;
@@ -2435,7 +2448,8 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .wk-review .wr-top{
   background:radial-gradient(ellipse 80% 145% at 105% 0%,#39465b 0%,transparent 80%),var(--wr-ink);
   position:relative;isolation:isolate;overflow:hidden;color:var(--wr-white);
-  border-radius:21px 21px 0 0;padding:16px 19px 17px
+  margin-inline:calc(-1 * var(--pad));border-radius:var(--ink-bottom);box-shadow:var(--ink-lift);
+  padding:16px calc(19px + var(--pad)) 17px
 }
 .wk-review .wr-top:after{content:"";z-index:-1;position:absolute;right:-77px;bottom:-133px;width:270px;height:232px;border:1px solid #ffb06e25;border-radius:50%;transform:rotate(-32deg);box-shadow:0 -9px 0 0 #1c2b4000,0 -10px 0 0 #ffb06e19,0 -19px 0 0 #1c2b4000,0 -20px 0 0 #ffb06e11}
 .wk-review .wr-top h2{display:flex;align-items:center;gap:8px}
@@ -2493,7 +2507,7 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 @media (pointer:coarse){.wk-review .wr-seg button{min-height:44px}}
 @media (max-width:355px){
   .wk-review .wr-panel{margin:9px 8px 0;padding:12px 11px}
-  .wk-review .wr-top{padding:15px 14px}
+  .wk-review .wr-top{padding:15px calc(14px + var(--pad))}
   .wk-review .wr-seg button{padding-inline:6px}
   .wk-review .wr-days{gap:3px}
   .wk-review .wr-pair>div:last-child{padding-left:9px}
@@ -2541,7 +2555,7 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .wk-review .wr-axis b{font-size:14px}
 .wk-review .wr-risk{margin-bottom:15px}
 .wk-review .wr-ai{padding:0;overflow:hidden}
-.wk-review .wr-aintro{background:linear-gradient(110deg,var(--wr-ink),#304059);color:var(--wr-white);padding:15px 16px 17px}
+.wk-review .wr-aintro{background:linear-gradient(110deg,var(--wr-ink),#304059);color:var(--wr-white);padding:15px 16px 17px;border-radius:var(--ink-bottom);box-shadow:var(--ink-lift)}
 .wk-review .wr-aintro .wr-name{font-size:16px}
 .wk-review .wr-aintro svg{color:#ffab68}
 .wk-review .wr-aintro p{font-size:13px;color:#e4eaf5;line-height:1.8;margin-top:9px}
