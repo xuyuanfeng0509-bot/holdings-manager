@@ -167,8 +167,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.346";
-  const APP_BUILD = "2.10.346";
+  const APP_VER = "v2.10.348";
+  const APP_BUILD = "2.10.348";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -6878,7 +6878,13 @@
     document.querySelectorAll(".cfg2-row.grp").forEach((r) => {
       if (r.getAttribute("data-fold") !== key) return;
       r.classList.toggle("folded", folded);
+      r.querySelector(".cfg2-name-btn").setAttribute("aria-expanded", String(!folded));
     });
+  }
+  function refreshCfgFolds() {
+    const toggle = $("cfgFoldAll");
+    if (toggle) toggle.textContent = document.querySelector("#view .cfg2-row[data-fold]:not(.folded)") ? "全部收起" : "全部展开";
+    fitInkAmounts();
   }
 
   function renderConfig() {
@@ -6909,14 +6915,12 @@
       return { t: "↓ 过低", bg: "#2F60B0", fg: "#FFFFFF" };
     };
 
-    /* 一行四格，和持仓页一个路子：名称 | 配置（实际 / 目标）| 偏离 | 调整金额。
+    /* 一行四格，分别按上下两行对齐名称与状态、实际与目标、市值与持有收益、偏离金额与百分点。
        不再画进度条 —— 条形只能在「比例」和「金额」里挑一个表达，这一页要看的是金额。
        opt.foldKey：大类行，前面加折叠箭头（点整行收起/展开下面的子类）
        opt.parent ：子类行，记住属于哪个大类，折叠时整批隐藏 */
     const cfgRow = (label, cls, cur, tgt, dev, amt, unset, code, attrName, attrKey, opt) => {
       opt = opt || {};
-      /* 状态胶囊回到「偏离」这一列，pp 数字放它下面 —— 之前只留彩色数字，
-         一眼看不出「达标 / 偏高」，用户找不到状态了 */
       const st = unset ? { t: "未设", bg: "#F1F3F6", fg: "#8A93A0" } : cfgState(dev);
       const a = Number(amt) || 0;
       /* 有市值却没目标的格子，金额那格不显示「超出 X」——
@@ -6931,14 +6935,8 @@
       if (isOther) { amtTxt = "去归类 ›"; amtCol = "var(--blue)"; amtFix = "cat"; }
       else if (noTgt) { amtTxt = "去设目标 ›"; amtCol = "var(--blue)"; amtFix = "tgt"; }
       else if (!unset) {
-        /* 正=超出（要减仓）、负=还差（要补仓）。原来写「超出 1490.63 / 还差 1561.67」，
-           和状态胶囊并成一列后省掉这两个词，符号一眼就能读 */
-        if (Math.abs(a) < 1) {
-          /* 达标时金额是 0，写「0.00」等于什么都没说。换成偏离了几个百分点 ——
-             能看出「差多少但仍然在容差内」，也把上一版删掉的 pp 信息补回来 */
-          amtTxt = unset ? "—" : inkNumber(dev,true) + "pp";
-          amtCol = unset ? "var(--text3)" : "#2AAE55";
-        }
+        /* 保留原金额符号和 1 元内不列金额的规则。偏离百分点始终放在第二行。 */
+        if (Math.abs(a) < 1) { amtTxt = "—"; amtCol = "var(--text3)"; }
         /* 正=红、负=蓝。这里不能用 var(--blue) —— 那个变量早年被改成了品牌橙(#ED622B)，
            和 --up 的大红挤在一起分不清；#2F60B0 是配置页胶囊「偏低/过低」用的那个蓝，统一 */
         else if (a > 0) { amtTxt = "-" + n2(a); amtCol = "#2F60B0"; }
@@ -6946,20 +6944,21 @@
       }
       /* 这一组只有一只基金时，金额那格可点，直接进它的详情 */
       const go = (code && !unset && !amtFix) ? ' data-go="' + esc(code) + '"' : "";
-      /* 名称列只有 80px，「其他（未归类）」会被省略号吃掉，缩成「未归类」 */
-      let nm = esc(isOther ? "未归类" : label);
-      if (opt.foldKey) {
-        nm = '<svg class="cfg2-tg" width="10" height="10" viewBox="0 0 10 10" fill="none" ' +
-          'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
-          '<path d="M2 4l3 3 3-3"/></svg>' +
-          '<span class="cfg2-nmtx">' + nm + "</span>" +
-          '<em class="cfg2-cnt">' + (opt.kidCount || 0) + "</em>";
-      }
-      const extra = opt.foldKey
-        ? ' data-fold="' + esc(opt.foldKey) + '"' + (opt.folded ? " folded" : "")
-        : (opt.parent ? ' data-parent="' + esc(opt.parent) + '"' + (opt.folded ? " hide" : "") : "");
-      return '<div class="cfg2-row ' + cls + '" ' + attrName + '="' + esc(attrKey) + '"' + extra + ">" +
-        '<div class="cfg2-nm">' + nm + "</div>" +
+      const nm = esc(isOther ? "未归类" : label);
+      const arrow = '<svg class="cfg2-tg" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true" ' +
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4l3 3 3-3"/></svg>';
+      const name = opt.foldKey
+        ? '<button type="button" class="cfg2-name-btn" aria-expanded="' + !opt.folded + '">' + arrow + '<span>' + nm + '</span></button>'
+        : '<span class="cfg2-name">' + nm + '</span>';
+      const extra = opt.foldKey ? ' data-fold="' + esc(opt.foldKey) + '"'
+        : (opt.parent ? ' data-parent="' + esc(opt.parent) + '"' : "");
+      const foldClass = opt.folded ? (opt.foldKey ? " folded" : opt.parent ? " hide" : "") : "";
+      const action = go || amtFix;
+      const showPP = !unset && (!amtFix || Math.abs(a) >= 1);
+      return '<div class="cfg2-row ' + cls + foldClass + '" ' + attrName + '="' + esc(attrKey) + '"' + extra + ">" +
+        '<div class="cfg2-nm">' + name +
+          '<span class="cfg2-state"><span class="cfg2-chip" style="background:' + st.bg + ";color:" + st.fg + '">' + st.t + "</span>" +
+          (opt.foldKey ? '<em class="cfg2-cnt">' + opt.kidCount + '</em>' : "") + "</span></div>" +
         '<div class="cfg2-v"><b>' + inkPercent(cur) + "</b><span>" +
           (unset ? "—" : inkPercent(tgt)) + "</span></div>" +
         /* 市值上下两行：金额 + 该类的**累计收益**（市值 − 成本），和持仓页「持有收益」同一口径。
@@ -6973,18 +6972,12 @@
               (cv > 0 ? "+" : "") + n2(cv) + "</span>";
           })() +
         "</div>" +
-        /* 偏离和调整金额并成一列：上面状态胶囊、下面带符号的金额。
-           分两列时右边那格最宽也最空，而「偏离」两个字却挤成竖排 */
-        '<div class="cfg2-da' + (go ? " go" : "") + '"' + go +
+        (action ? '<button type="button"' : "<div") + ' class="cfg2-da' + (go ? " go" : "") +
+          (amtTxt === "—" ? " no-amount" : "") + '"' + go +
           (amtFix ? ' data-fix="' + amtFix + '"' : "") + ">" +
-          /* 第一行 = 状态胶囊 +（未达标时）偏离几个百分点；第二行 = 要动多少钱。
-             达标行的 pp 已经在下面那格了，上面就不再重复一遍 */
-          '<b class="cfg2-da-hd">' +
-            '<span class="cfg2-chip" style="background:' + st.bg + ";color:" + st.fg + '">' + st.t + "</span>" +
-            ((!unset && Math.abs(a) >= 1)
-              ? '<em class="cfg2-pp">' + inkNumber(dev,true) + "pp</em>" : "") +
-          "</b>" +
-          '<i style="color:' + amtCol + '">' + amtTxt + "</i></div>" +
+          '<i style="color:' + amtCol + '">' + amtTxt + "</i>" +
+          (showPP ? '<em class="cfg2-pp" title="偏离百分点">' + inkNumber(dev,true) + "pp</em>" : "") +
+        (action ? "</button>" : "</div>") +
         "</div>";
     };
 
@@ -7029,38 +7022,50 @@
         const kt = unset ? 0 : Number(k.tgt);
         const code = soloKidCode(k);
         /* 子类行只展示，不可展开 —— 它下面只有一只基金，点开就是同一只 */
-        html += cfgRow("↳ " + k.label, "kid", c, kt, c - kt, unset ? 0 : amountOf(k),
+        html += cfgRow(k.label, "kid", c, kt, c - kt, unset ? 0 : amountOf(k),
           unset, code, "data-lk", k.key, { parent: g.key, folded: folded, mv: k.mv,
           user: !!k.user, cum: k.cum });
       });
     });
 
+    const preview = viewKey !== autoKey;
+    const actual = tierOf(autoKey);
+    const stage = tierOf(viewKey);
+    const hasKids = d.groups.some(g => g.mv >= 0.005 && g.kids.some(heldLeaf));
     $("view").innerHTML =
-      /* 两个动作按钮挪到表格下方：先看完全部配置，再决定改比例还是去分配 */
-      '<div class="tiertip">' + (viewKey === autoKey
-        ? "按「灵活储蓄」自动判定：现在 <b>" + money(cashValue()) + "</b> 元，落在<b>" +
-          tierOf(autoKey).label + "</b>（" + tierOf(autoKey).range + "）。"
-        : "正在预览<b>" + tierOf(viewKey).label + "</b>（实际按" + tierOf(autoKey).label + "算）。点回「" +
-          tierOf(autoKey).label + "」恢复。") + "</div>" +
-      /* 阶段选择挪到标题行右侧、按结余分配左边：它和「按什么比例分配」是一件事 */
-      '<div class="sec-title fdst"><span>配置占比与目标</span>' +
-      '<span class="cfg-tools">' +
-      '<button class="cfg-tier' + (viewKey === autoKey ? "" : " on") + '" id="cfgTierSel" type="button">' +
-      esc(tierOf(viewKey).label) +
-      '<svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" ' +
-      'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4L5 6.4 7.4 4"/></svg>' +
-      "</button>" +
-      "</span></div>" +
-      '<div class="card" style="padding:0 0 4px">' +
-      (html
-        ? '<div class="cfg2-head"><div>产品名称</div><div>实际 / 目标</div>' +
-          "<div>市值</div><div>偏离金额</div></div>"
-        : "") +
-      (html || '<div class="empty">还没有持仓</div>') + "</div>" +
-      '<div class="cfg-acts" style="margin-top:14px">' +
-      '<button class="btn btn-ghost" id="cfgEdit" type="button">修改比例</button>' +
-      '<button class="btn btn-primary" id="mPlan" type="button">按结余分配</button>' +
-      "</div>";
+      '<div class="ink-hero cfg-summary">' + inkWave +
+        '<div class="cfg-summary-top"><div><div class="ink-heading">配置总市值（元）</div>' +
+        '<div class="ink-big">' + inkAmount(d.tot, amountHidden()) + '</div></div>' +
+        '<button class="cfg-tier' + (preview ? " on" : "") + '" id="cfgTierSel" type="button">' +
+          (preview ? "预览" : "自动") + ' · ' + esc(stage.label) +
+          '<svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" aria-hidden="true" ' +
+          'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4L5 7 8 4"/></svg></button></div>' +
+        '<div class="cfg-cash">' + (preview
+          ? "分配仍按" + esc(actual.label) + "计算，选回" + esc(actual.label) + "可退出预览。"
+          : '灵活储蓄 <b>' + inkAmount(cashValue(), amountHidden()) + '</b> 元<span>' + esc(actual.range) + '</span>') +
+        '</div></div>' +
+      '<div class="cfg-sheet"><div class="cfg-heading">配置占比与目标' +
+        (hasKids ? '<button type="button" id="cfgFoldAll"></button>' : "") + '</div>' +
+        (html ? '<div class="cfg2-head"><div>资产类别<span>配置状态</span></div><div>实际占比<span>目标占比</span></div>' +
+          '<div>市值<span>持有收益</span></div><div>偏离金额<span>偏离幅度</span></div></div>' + html
+          : '<div class="empty">还没有持仓</div>') +
+        '<div class="cfg-acts"><button class="btn btn-ghost" id="cfgEdit" type="button">修改比例</button>' +
+          '<button class="btn btn-primary" id="mPlan" type="button">按结余分配</button></div></div>';
+
+    if ($("cfgFoldAll")) {
+      $("cfgFoldAll").onclick = () => {
+        const set = cfgFoldSet();
+        const fold = !!document.querySelector("#view .cfg2-row[data-fold]:not(.folded)");
+        document.querySelectorAll("#view .cfg2-row[data-fold]").forEach(row => {
+          const key = row.dataset.fold;
+          if (fold) set.add(key); else set.delete(key);
+          applyCfgFold(key, fold);
+        });
+        cfgFoldSave(set);
+        refreshCfgFolds();
+      };
+      refreshCfgFolds();
+    }
 
     if ($("mPlan")) $("mPlan").onclick = openMonthly;
     if ($("cfgTierSel")) {
@@ -7100,6 +7105,7 @@
         if (folded) set.add(key); else set.delete(key);
         cfgFoldSave(set);
         applyCfgFold(key, folded);
+        refreshCfgFolds();
       };
     });
 
@@ -7124,6 +7130,7 @@
           const set = cfgFoldSet();
           if (set.delete(par)) cfgFoldSave(set);
           applyCfgFold(par, false);
+          refreshCfgFolds();
         }
         try { node.scrollIntoView({ block: "center", behavior: "smooth" }); }
         catch (e) { node.scrollIntoView(); }
@@ -11080,18 +11087,39 @@
   function inkMetric(label, value, text, id, small) {
     return `<${id ? 'button type="button" id="'+id+'"' : 'div'} class="ink-metric"><span>${label}</span><b style="color:${value === undefined ? 'inherit' : inkColor(value)}">${text}</b>${small ? '<small>'+small+'</small>' : ''}</${id ? 'button' : 'div'}>`;
   }
-  // 优先保持金额在同一行。批量读宽度再写入，极端数值仍允许折行，绝不截断。
+  // 右对齐数字可能从左边溢出，scrollWidth 不计这部分。用文字的实际宽度计算可用字号。
   function fitInkAmounts() {
     const view = $("view");
-    if (!view || !["holdings","me","week","detail","closed","pnl"].includes(view.dataset.ink)) return;
-    const cells = Array.from(view.querySelectorAll(".ink-big,.ink-metric b,.ink-columns>span:not(:first-child),.ink-legend b,.ink-positions .bv1,.ink-positions .bar-day,.ink-positions .bp-cur,.ink-positions .bp-tgt,.week7 .wd .v,.fd-metrics b,.fd-kv2 .v,.sum3 .v"));
-    cells.forEach(el => { el.style.fontSize = ""; el.style.whiteSpace = "nowrap"; });
+    if (!view || !["holdings","me","week","detail","closed","pnl","config","quote","sharecheck","msgdetail"].includes(view.dataset.ink)) return;
+    const digits = ".ink-columns>span:not(:first-child),.ink-legend b,.ink-positions .bv1,.ink-positions .bar-day,.ink-positions .bp-cur,.ink-positions .bp-tgt,.cfg2-v>b,.cfg2-v>span,.cfg2-mv>b,.cfg2-mv>span,.cfg2-da>i,.cfg2-pp,.qf-v b,.qf-r b,.fdl-row>span";
+    const cells = Array.from(view.querySelectorAll(digits+",.ink-big,.ink-metric b,.week7 .wd .v,.fd-metrics b,.fd-kv2 .v,.sum3 .v"));
+    cells.forEach(el => {
+      el.style.fontSize = "";
+      el.style.whiteSpace = "nowrap";
+      el.classList.remove("ink-tight-number");
+    });
+    const range = document.createRange();
     const sizes = cells.map(el => {
       const width = el.clientWidth;
-      if (!width || el.scrollWidth <= width) return "";
-      return Math.max(10, Math.floor(parseFloat(getComputedStyle(el).fontSize) * (width-1) / el.scrollWidth * 10)/10) + "px";
+      if (!width) return null;
+      const numeric = el.matches(digits);
+      let need = el.scrollWidth;
+      if (numeric) {
+        range.selectNodeContents(el);
+        need = Math.max(need,range.getBoundingClientRect().width);
+      }
+      if (need <= width) return null;
+      const size = Math.floor(parseFloat(getComputedStyle(el).fontSize) * (width-1) / need * 10)/10;
+      return {px:Math.max(10,size),tight:numeric && size<10};
     });
-    cells.forEach((el,i) => { el.style.whiteSpace = ""; el.style.fontSize = sizes[i]; });
+    cells.forEach((el,i) => {
+      const fit = sizes[i];
+      el.style.whiteSpace = "";
+      if (fit) {
+        el.style.fontSize = fit.px+"px";
+        if (fit.tight) el.classList.add("ink-tight-number");
+      }
+    });
   }
   function inkToggleAmount() {
     try { localStorage.setItem(HIDE_KEY, amountHidden() ? "0" : "1"); } catch (e) {}
@@ -11848,13 +11876,12 @@
   function openDivLog(code) {
     const h = (S.holdings || []).find((x) => String(x.code) === String(code)) || {};
     const hist = divHistoryOf(code);
-    const cols = "1.25fr .85fr .85fr .75fr";
-    const head = '<div class="fdl-head" style="grid-template-columns:' + cols + '">' +
+    const head = '<div class="fdl-head">' +
       '<span>日期</span><span style="text-align:right">金额</span>' +
       '<span style="text-align:right">份额</span><span style="text-align:right">状态</span></div>';
     const body = hist.length
       ? head + hist.map((r) =>
-          '<div class="fdl-row mgt-row" style="grid-template-columns:' + cols + '">' +
+          '<div class="fdl-row mgt-row">' +
           '<span>' + esc(String(r.ex || r.pay || "").slice(0, 10)) + "</span>" +
           '<span style="text-align:right">' + money(r.amt) + "</span>" +
           '<span style="text-align:right">' + n2(r.sh) + "</span>" +
@@ -12544,15 +12571,15 @@
     };
     /* 变化记录表：第一列日期左对齐，其余右对齐；当前这条浅底标出来。
        表格比时间线更适合「一串同类的变化」—— 一眼能横向比金额和状态 */
-    const table = (cols, widths, rows, hi) =>
+    const table = (cols, rows, hi) =>
       '<div class="card" style="padding:10px 14px 4px">' +
-      '<div class="fdl-head" style="grid-template-columns:' + widths + '">' +
+      '<div class="fdl-head">' +
       cols.map((c, i) => '<span style="text-align:' + (i === 0 ? "left" : "right") + '">' + c + "</span>").join("") +
       "</div>" +
       (rows.length
         ? rows.map((r, i) =>
             '<div class="fdl-row mgt-row' + (i === hi ? " on" : "") +
-            '" style="grid-template-columns:' + widths + '">' +
+            '">' +
             r.map((v, j) => '<span style="text-align:' + (j === 0 ? "left" : "right") + '">' + v + "</span>").join("") +
             "</div>").join("")
         : '<div class="empty" style="padding:14px 0">还没有别的记录</div>') +
@@ -12577,7 +12604,7 @@
       const hist = divHistoryOf(ev.code);
       const hi = hist.findIndex((r) => String(r.pay).slice(0, 10) === pay &&
         Math.abs((Number(r.amt) || 0) - amt) < 0.02);
-      tableHtml = table(["日期", "金额", "份额", "状态"], "1.25fr 0.85fr 0.85fr 0.75fr",
+      tableHtml = table(["日期", "金额", "份额", "状态"],
         hist.map((r) => [
           /* 有除息日就用除息日，没有就用到账日 —— 这一列不留「—」，年份要带上 */
           String(r.ex || r.pay || "").slice(0, 10),
@@ -12605,7 +12632,7 @@
       const hist = divHistoryOf(x.code);
       const hi = hist.findIndex((r) => String(r.pay).slice(0, 10) === String(x.date || "").slice(0, 10) &&
         Math.abs((Number(r.amt) || 0) - (Number(x.amount) || 0)) < 0.02);
-      tableHtml = table(["日期", "金额", "份额", "状态"], "1.25fr 0.85fr 0.85fr 0.75fr",
+      tableHtml = table(["日期", "金额", "份额", "状态"],
         hist.map((r) => [
           /* 有除息日就用除息日，没有就用到账日 —— 这一列不留「—」，年份要带上 */
           String(r.ex || r.pay || "").slice(0, 10),
@@ -12638,7 +12665,7 @@
             (pc >= 0 ? "+" : "") + pc.toFixed(2) + "%</span>"];
       });
       tableTitle = "最近净值变化";
-      tableHtml = table(["日期", "净值", "当日涨跌"], "1fr 1fr 1fr", navRows, 0);
+      tableHtml = table(["日期", "净值", "当日涨跌"], navRows, 0);
       if (kind === "hit") {
         tag = "已触发加仓";
         big = "回撤 " + x.dd.toFixed(2) + " pt"; bigCol = "var(--blue)";
@@ -12688,7 +12715,7 @@
       const periods = Object.keys(log).sort().reverse();
       if (periods.indexOf(p2) < 0) periods.unshift(p2);
       tableTitle = "历期记录";
-      tableHtml = table(["期次", "状态", "处理时间"], "1.2fr 1fr 1fr",
+      tableHtml = table(["期次", "状态", "处理时间"],
         periods.slice(0, 8).map((pp) => {
           const d = log[pp];
           return [rebLabel(pp), d ? (d.kind === "done" ? "已调整" : "已跳过") : "待处理",
@@ -18553,7 +18580,7 @@
 
     const rowsH = recent.length
       ? recent.map((t) => '<div class="fdl-row sc-txr" data-txid="' +
-          esc(String(t.id == null ? "" : t.id)) + '" style="grid-template-columns:1.1fr .9fr 1fr">' +
+          esc(String(t.id == null ? "" : t.id)) + '">' +
           '<span class="fdl-d">' + esc(String(t.trade_date).slice(0, 10)) + "</span>" +
           '<span style="text-align:center;color:' +
             (t.trade_type === "买入" ? C_UP : t.trade_type === "卖出" ? C_DOWN : "var(--text3)") + '">' +
@@ -18590,7 +18617,7 @@
                  : "流水明细 · " + recent.length + " 笔")
           : "流水明细") + "</div>" +
       '<div class="card" style="padding:10px 14px 4px">' +
-      '<div class="fdl-head" style="grid-template-columns:1.1fr .9fr 1fr"><span>日期</span>' +
+      '<div class="fdl-head"><span>日期</span>' +
       '<span style="text-align:center">类型</span><span style="text-align:right">份额</span></div>' +
       /* 固定高度、框内滚动：表头不动，行多了也不会把整页拉长 */
       '<div class="sc-txwrap">' + rowsH + "</div></div>" +

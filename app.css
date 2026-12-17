@@ -55,13 +55,19 @@ button{font-family:inherit;font-size:inherit;border:0;background:none;cursor:poi
 input,select{font-family:inherit;font-size:16px}
 .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
 
+/* 数据表共用等宽轨道和列间距，表头和正文保持一致。 */
+:root{
+  --table-gap:clamp(8px,2.35vw,14px);
+  --cols-3:repeat(3,minmax(0,1fr));
+  --cols-4:repeat(4,minmax(0,1fr));
+}
 /* ---------- 布局 ---------- */
 .wrap{max-width:560px;margin:0 auto;padding:0 14px;--pad:14px;
   /* 持仓表格的列宽。★ 必须挂在 .wrap 上，不能挂 #view ——
      切页过渡的 ghost 是 #view 的 cloneNode，克隆时 id 会被摘掉，
      用 #view 选择器定义的变量在快照里就失效，整张表会塌成一列（切换瞬间闪一下）。
      .wrap 是 class，克隆后还在。 */
-  --barcols:minmax(86px,118px) repeat(3,minmax(0,1fr))}
+  --barcols:var(--cols-4)}
 @media(min-width:900px){
   .wrap{max-width:760px;padding:0 24px;--pad:24px}
   body{padding-bottom:0}
@@ -148,16 +154,6 @@ body{overscroll-behavior-y:contain}
 .hero.compact .sub{margin-top:0;padding-top:0;border-top:0;gap:12px}
 .hero.compact .sub div{font-size:11.5px;opacity:1;color:var(--text3)}
 .hero.compact .sub b{font-size:13.5px;margin-top:3px;opacity:1;color:var(--text)}
-/* 「配置占比 vs 目标」标题右侧：阶段选择 + 按结余分配，两个都靠右排 */
-.cfg-tools{display:inline-flex;align-items:center;gap:10px}
-/* 阶段：小胶囊，点开选档位 */
-.cfg-tier{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 8px;
-  border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--text2);
-  font-family:inherit;font-size:11px;font-weight:600;letter-spacing:0;
-  white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.cfg-tier:active{opacity:.6}
-/* 正在预览非当前档位时变橙，提醒「你现在看的不是自动判定的那档」 */
-.cfg-tier.on{background:var(--blue-soft);border-color:transparent;color:var(--blue)}
 /* 蓝卡最右：进「修改比例」页 */
 .hero .sub .cfgfix{margin-left:auto;flex:0 0 auto;align-self:center;height:28px;padding:0 10px;
   border-radius:9px;border:0;background:var(--blue-soft);
@@ -326,13 +322,13 @@ body{overscroll-behavior-y:contain}
 /* 左右负边距 + 同值内边距：分隔线一直画到卡片两边，和吸顶表头那条一样长 */
 .barlist{display:block;margin:0 -12px;padding:0 12px}
 /* 每行自己是一条 grid，行间用 1px 分隔线（像支付宝持仓列表那样） */
-.bar-row{display:grid;grid-template-columns:var(--barcols);align-items:center;gap:5px;
+.bar-row{display:grid;grid-template-columns:var(--barcols);align-items:center;gap:5px var(--table-gap);
   padding:9px 0;cursor:pointer;border-bottom:1px solid var(--line)}
 .barlist .bar-row:last-child{border-bottom:0}
 /* 表头：两行小灰字，滚动时吸在顶栏下面（--tb 是顶栏实测高度，和流水页筛选栏同一套）。
    负边距顶到卡片两边，白底把下面滑过的行盖住 */
 .barhead{position:sticky;top:var(--tb,0px);z-index:11;align-items:end;
-  display:grid;grid-template-columns:var(--barcols);column-gap:5px;
+  display:grid;grid-template-columns:var(--barcols);column-gap:var(--table-gap);
   margin:0 -12px;padding:0 12px;background:var(--card);border-bottom:1px solid var(--line)}
 .barhead>div{font-size:9.5px;color:var(--text3);padding:8px 0 6px;line-height:1.25;letter-spacing:-.2px}
 /* 表头第一格：左边「产品名称」，右边紧跟着分类筛选（原来那一行筛选删掉了） */
@@ -371,10 +367,10 @@ body{overscroll-behavior-y:contain}
 .bar-row.g1{padding-top:10px}
 .tree{color:var(--text3);margin-right:2px;font-size:10px;opacity:.75}
 /* 7 日走势缩略图：36px 一格，不标表头 */
-/* 名称写全称：列宽固定成「易方达安心回报债券A」那么宽，放不下的自动换行（不截断） */
+/* 名称列允许全称自动换行。 */
 .bar-nm{font-size:11.5px;color:var(--text2);text-align:left;min-width:0;
   line-height:1.3;white-space:normal;overflow:hidden}
-/* 配置占比两行：上面实际配置（黑）、下面推荐配置（灰）；列宽固定 52px，右对齐 */
+/* 配置占比两行，实际与推荐值均右对齐。 */
 .bar-pct{font-size:11.5px;text-align:right;font-variant-numeric:tabular-nums;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px;line-height:1.3}
 .bar-pct .bp-cur{color:var(--text)}
@@ -452,7 +448,7 @@ body{overscroll-behavior-y:contain}
 /* ---------- 自选：行情表（照东方财富的四列） ---------- */
 .wtcard{padding:0 0 2px}
 /* 名称列吃掉剩余宽度（360 窄屏约 124px），三个数字列刚好放得下 8 位数 */
-.wt-head,.wt-row{display:grid;grid-template-columns:minmax(88px,1fr) 70px 54px 62px;
+.wt-head,.wt-row{display:grid;grid-template-columns:var(--cols-4);
   column-gap:6px;align-items:center;padding-left:16px;padding-right:16px}
 /* 表头吸在卡片顶上，往下滚也看得见列名（和持仓页那张表的做法一致） */
 /* 表头吸顶：跟持仓页 / 交易流水页同一套（--tb 是顶栏实测高度） */
@@ -511,11 +507,18 @@ body{overscroll-behavior-y:contain}
   letter-spacing:.02em;padding:2px 0 6px}
 /* 有相关基金时，标题行兼作表头：和下面的数据行共用同一套列宽，
    标签正好各压在自己那列上；没匹配到基金时不摆列名（下面会显示提示语） */
-.qf-h.hascols{display:grid;grid-template-columns:minmax(0,1fr) 62px 58px 56px;
-  gap:9px;align-items:center;text-align:right;
+.qf-h.hascols,.qf-row{display:grid;grid-template-columns:var(--cols-4);column-gap:var(--table-gap);align-items:center;text-align:right}
+.qf-h.hascols{
   padding:2px 0 6px;border-bottom:1px solid var(--line)}
 .qf-ht{display:flex;align-items:center;gap:5px;min-width:0;text-align:left}
-.qf-ht>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qf-ht>span{min-width:0;overflow-wrap:anywhere;text-wrap:balance}
+@media(max-width:365px){
+  .qf-h.hascols .qf-ht{gap:0}
+  .qf-h.hascols .qf-ht>span{font-size:10px;letter-spacing:-.5px}
+}
+.qf-row :is(.qf-nm,.qf-v,.qf-r),.qf-day>b,.qf-day em{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.qf-day>b{flex-wrap:wrap;justify-content:flex-end}
+.qf-day b span{white-space:nowrap}
 .qf-h.hascols>div:not(.qf-ht){font-size:10px;white-space:nowrap;letter-spacing:0}
 /* 后三列都是数字，统一右对齐（第 2 列原来是 15 日折线，已改成单日收益） */
 .qf-h.hascols>div:nth-child(2){text-align:right}
@@ -523,8 +526,7 @@ body{overscroll-behavior-y:contain}
   display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
   -webkit-tap-highlight-color:transparent;border-radius:50%}
 .qf-add:active{background:var(--blue-soft)}
-.qf-row{display:grid;grid-template-columns:minmax(0,1fr) 62px 58px 56px;
-  gap:9px;align-items:center;text-align:right;
+.qf-row{
   padding:9px 0;border-bottom:1px solid var(--line)}
 .qf-row>div:first-child{text-align:left}
 /* 第 2 列：单日收益（与持仓页同一口径，有最新净值就显示「今日」，否则「昨日」） */
@@ -546,7 +548,7 @@ body{overscroll-behavior-y:contain}
   font-variant-numeric:tabular-nums;white-space:nowrap}
 .qf-v b,.qf-r b{font-size:12.5px;font-weight:600}
 .qf-v span{font-size:9px;color:var(--text3)}
-/* 列宽由网格钉死，这里不要再写 min-width，否则会把 56px 的列顶开 */
+/* 由表格统一分配列宽，金额不额外撑开轨道。 */
 .qf-r span{font-size:10px}
 
 /* ---------- 多股同列 ---------- */
@@ -711,8 +713,17 @@ body{overscroll-behavior-y:contain}
   63%{box-shadow:inset 0 0 0 999px rgba(42,174,85,.21)}
   100%{box-shadow:inset 0 0 0 999px rgba(42,174,85,0)}}
 /* 0.95 秒：0-0.6 秒保持，0.6-0.95 秒退干净（实测视频里就是 0.7s 亮 + 0.27s 淡） */
-.wt-row.tick-up,.hcard.tick-up{animation:tickUp .95s linear}
-.wt-row.tick-down,.hcard.tick-down{animation:tickDown .95s linear}
+.hcard.tick-up{animation:tickUp .95s linear}
+.hcard.tick-down{animation:tickDown .95s linear}
+/* 自选只把闪色延伸到视口两端。阴影不占布局宽度，裁切在本行内，不改变表头、列宽和拖动手柄。 */
+.wt-body:not(.edit) .wt-row:is(.tick-up,.tick-down){position:relative;isolation:isolate}
+.wt-body:not(.edit) .wt-row:is(.tick-up,.tick-down)::before{
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:0;
+  background:currentColor;box-shadow:0 0 0 100vw currentColor;clip-path:inset(0 -100vw);
+  animation:watchTick .95s linear}
+.wt-row.tick-up::before{color:rgb(228,66,58)}
+.wt-row.tick-down::before{color:rgb(42,174,85)}
+@keyframes watchTick{0%,63%{opacity:.21}100%{opacity:0}}
 
 /* 「实时」前面的小绿点，慢慢呼吸，表示在自动刷新 */
 .wdot{display:inline-block;width:5px;height:5px;border-radius:50%;background:#22A06B;
@@ -807,7 +818,9 @@ body{overscroll-behavior-y:contain}
 .fd-kv2 .v{font-size:12.5px;letter-spacing:-.2px;margin-top:0;flex:0 1 auto;text-align:right;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 单只基金「每日收益」：净值日期 / 净值·份额 / 日收益 三列 */
-.dhead,.drow{display:grid;grid-template-columns:62px 1fr 96px;align-items:center;gap:6px}
+.dhead,.drow{display:grid;grid-template-columns:var(--cols-3);align-items:center;column-gap:var(--table-gap)}
+.drow>span,.dright b,.mp-row>span,.fdl-row>span{min-width:0;overflow-wrap:anywhere}
+.dmid .dpct{display:inline-block}
 .dhead{font-size:10.5px;color:var(--text3);padding-bottom:6px;border-bottom:1px solid var(--line)}
 .drow{padding:8px 0;border-bottom:1px solid #F2F5F9}
 .drow.has-i{cursor:pointer}
@@ -851,7 +864,7 @@ body{overscroll-behavior-y:contain}
 .mp-sum{padding:9px 11px;background:#F2F6FC;border-radius:10px;font-size:12.5px;
   color:var(--text2);margin-bottom:10px}
 .mp-sum b{font-size:15px;color:var(--text);margin:0 2px}
-.mp-head,.mp-row{display:grid;grid-template-columns:1fr 44px 84px;align-items:center;gap:6px}
+.mp-head,.mp-row{display:grid;grid-template-columns:var(--cols-3);align-items:center;column-gap:var(--table-gap)}
 .mp-head{font-size:10.5px;color:var(--text3);padding:0 0 6px;border-bottom:1px solid var(--line)}
 .mp-head span:nth-child(2),.mp-head span:nth-child(3){text-align:right}
 .mp-row{padding:4px 0;border-bottom:1px solid #F2F5F9;font-size:12.5px}
@@ -860,8 +873,7 @@ body{overscroll-behavior-y:contain}
 .mp-row.kid{font-size:12px;color:var(--text2)}
 .mp-row.kid .mp-k{padding-left:4px}
 .mp-p{text-align:right;color:var(--text3);font-size:11.5px;font-variant-numeric:tabular-nums}
-.mp-a{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp-a{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 /* 表格不再单独设高度：行被切一半很别扭，整张卡片一起滚就好 */
 
 /* 备份弹窗：三个动作各一行，标题在上、一句说明在下 */
@@ -878,7 +890,7 @@ body{overscroll-behavior-y:contain}
   background:#FAFBFD;border-radius:10px;padding:10px 12px}
 
 /* 单只基金「每日收益」明细表：日期 / 当日 / 累计 三列对齐 */
-.fdl-head,.fdl-row{display:grid;grid-template-columns:1.1fr 1fr 1fr;align-items:center}
+.fdl-head,.fdl-row{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);column-gap:var(--table-gap);align-items:center}
 .fdl-head{font-size:10.5px;color:var(--text3);padding-bottom:6px;border-bottom:1px solid var(--line)}
 .fdl-row{padding:7px 0;border-bottom:1px solid #F2F5F9;font-size:12.5px;
   font-variant-numeric:tabular-nums}
@@ -1408,80 +1420,58 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .tierchip i{display:block;font-style:normal;font-size:9px;color:var(--text3);margin-top:1px}
 .tierchip.on{border-color:var(--blue);background:var(--blue-soft)}
 .tierchip.on b{color:var(--blue)}
-/* 阶段说明：一行小字注释，比正文再小一号 */
-.tiertip{font-size:10.5px;color:var(--text3);line-height:1.5;margin:8px 2px 2px;letter-spacing:0}
-/* 配置页顶部：修改比例 / 按结余分配，两个按钮平铺一整行 */
-.cfg-acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:2px 0 0}
-.cfg-acts .btn{width:100%;margin:0}
-/* 页面底色本身就是浅灰，灰按钮会糊在背景里 —— 这页统一用白底 + 细边框 */
-.cfg-acts .btn-ghost{background:#fff;border:1px solid var(--line)}
-
-/* ---------- 配置页：两层占比（大类 → 子类） ---------- */
-/* 四列：名称 / 实际·目标 / 偏离 / 调整金额，和持仓页一个路子。
-   不画进度条 —— 条形只能在「比例」和「金额」里挑一个表达，这一页真正要看的是还要补/减多少钱。
-   表头一行放完，滚到下面就吸在屏幕顶部（和自选页同一套，--tb 是顶栏实测高度）。 */
-/* 四列等分：名称 / 实际·目标 / 市值 / 偏离金额 —— 390 屏每列约 75px。
-   等分之后名称列会比之前窄（长基金名靠 ellipsis），换来的是四列左边缘整齐对齐 */
-.cfg2-head,.cfg2-row{display:grid;
-  grid-template-columns:repeat(4,minmax(0,1fr));
-  gap:5px;align-items:center}
-.cfg2-head{position:sticky;top:var(--tb,0px);z-index:6;
-  padding:9px 16px 7px;border-bottom:1px solid var(--line);
-  background:var(--card);border-radius:var(--radius) var(--radius) 0 0;
-  font-size:9.5px;color:var(--text3);line-height:1.15;letter-spacing:-.2px;
-  white-space:nowrap}
+/* 配置页沿用墨橙概览和白色明细，表头上下两行分别对应每个数值。 */
+.ink-secondary[data-ink="config"]{padding-top:0!important}
+.ink-hero.cfg-summary{padding:3px max(18px,var(--pad)) 35px}
+.cfg-summary-top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
+.cfg-summary .ink-big{font-size:clamp(25px,7.8vw,32px)}
+.cfg-tier{display:flex;align-items:center;gap:6px;border:1px solid #ffffff32;border-radius:11px;
+  background:#ffffff10;color:#fff;min-height:37px;padding:0 11px;font-family:inherit;font-weight:500;font-size:13px;line-height:1.3;cursor:pointer}
+.cfg-tier.on{color:#ffca9f;background:#ff873c1f;border-color:#ff994766}
+.cfg-tier:active,.cfg-heading button:active,.cfg2-da:active{opacity:.65}
+.cfg-cash{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 4px;font-size:12px;color:#cbd4e3;line-height:1.5;margin-top:7px}
+.cfg-cash b{font:500 13px var(--ink-number);color:#fff;overflow-wrap:anywhere}
+.cfg-cash span{border-left:1px solid #ffffff40;padding-left:10px;margin-left:6px;line-height:1.1}
+.cfg-sheet{position:relative;margin:-19px calc(-1 * var(--pad)) 0;background:white;border-radius:19px 19px 0 0;
+  --cfg-pad:max(var(--pad),14px);--cfg-num:clamp(12px,3.6vw,15px);--cfg-sub:clamp(11px,3.1vw,13px)}
+.cfg-heading{padding:0 var(--cfg-pad);min-height:46px;display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600}
+.cfg-heading::before{content:"";width:3px;height:14px;border-radius:3px;background:#fa782e}
+.cfg-heading button{margin-left:auto;border:none;background:none;color:#b84c13;min-height:40px;padding:0 0 0 10px;font-size:12px;cursor:pointer}
+.cfg2-head,.cfg2-row{display:grid;grid-template-columns:var(--cols-4);column-gap:var(--table-gap);
+  padding-inline:var(--cfg-pad);align-items:center;line-height:1.25;border-bottom:1px solid var(--line)}
+.cfg2-head{position:sticky;top:var(--tb,0px);z-index:6;padding-block:6px 9px;background:#fff;
+  color:var(--text2);font-size:clamp(11px,3.1vw,13px);font-weight:500}
 .cfg2-head>div:nth-child(n+2){text-align:right}
-.cfg2-row{padding:9px 16px;border-bottom:1px solid var(--line)}
-.cfg2-row:last-of-type{border-bottom:0}
-.cfg2-nm{font-size:12px;color:var(--text);min-width:0;line-height:1.25;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* 大类行做成浅灰块（向两侧多铺 8px，列宽靠 padding 抵消，和子类行仍然对得齐） */
-.cfg2-row.grp{background:#F5F7FA;border-radius:8px;margin:4px 8px 2px;padding:8px;
-  border-bottom:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.cfg2-row.grp .cfg2-nm{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:5px}
-/* 折叠箭头：展开时朝下，收起时转成朝右 */
-.cfg2-tg{flex:0 0 auto;color:var(--text3);transition:transform .18s ease;display:block}
-.cfg2-row.grp.folded .cfg2-tg{transform:rotate(-90deg)}
-.cfg2-nmtx{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 收起时在名字后面点一下数量，免得以为这一类没持仓 */
-.cfg2-cnt{flex:0 0 auto;font-style:normal;font-size:9px;font-weight:600;color:var(--text3);
-  background:#E7EBF1;border-radius:5px;padding:1px 4px;line-height:1.3}
-.cfg2-row.grp:not(.folded) .cfg2-cnt{display:none}
-.cfg2-row.kid{border-bottom:1px solid #EFF2F6}
-.cfg2-row.kid.hide{display:none}
-.cfg2-row.kid .cfg2-nm{font-size:11px;color:var(--text2)}
-/* 从别处跳过来时亮一下（2.4 秒后由 JS 移除） */
-.cfg2-row.cfg-hi{background:#FFF6DB;border-radius:9px}
-.cfg2-v{display:flex;flex-direction:column;align-items:flex-end;line-height:1.2;
-  font-variant-numeric:tabular-nums}
-.cfg2-v b{font-size:12.5px;font-weight:600;color:var(--text)}
-.cfg2-v span{font-size:9px;color:var(--text3)}
-/* 偏离金额列：上面状态胶囊（达标 / 偏高 / 过高 / 偏低 / 过低）、下面带符号的金额。
-   正=超出（要减仓）、负=还差（要补仓），两行节奏和「实际 / 目标」那一列一致 */
-.cfg2-da{display:flex;flex-direction:column;align-items:flex-end;gap:2px;line-height:1.2}
-.cfg2-chip{font-size:9px;font-weight:600;padding:1px 4px;border-radius:4px;
-  white-space:nowrap;letter-spacing:-.2px}
-.cfg2-da i{font-style:normal;font-size:10px;font-weight:600;letter-spacing:-.2px;
-  font-variant-numeric:tabular-nums;white-space:nowrap}
-/* 第一行：胶囊 + 偏离百分点（只给未达标行加，达标行的 pp 在下面那格） */
-.cfg2-da-hd{display:flex;align-items:center;gap:3px;font-weight:400;white-space:nowrap}
-.cfg2-pp{font-style:normal;font-size:9px;color:var(--text3);letter-spacing:-.2px;
-  font-variant-numeric:tabular-nums}
-/* 点金额进这只基金的详情 */
-.cfg2-da[data-go]{cursor:pointer}
-.cfg2-da.go i{text-decoration:underline;text-underline-offset:2px}
-/* 缺配置的行：金额格换成可点的引导（去归类 / 去设目标），字号再小半号才放得下 */
-.cfg2-da[data-fix]{cursor:pointer;-webkit-tap-highlight-color:transparent}
-.cfg2-da[data-fix] i{font-size:9.5px}
-.cfg2-da[data-fix]:active{opacity:.6}
-/* 市值列：上面金额、下面当天盈亏 —— 和持仓页「持有市值 / 单日收益」同一套读法。
-   金额小一号、灰一点，不跟右边的偏离金额抢视线 */
-.cfg2-mv{display:flex;flex-direction:column;align-items:flex-end;line-height:1.2;
-  font-variant-numeric:tabular-nums;min-width:0}
-.cfg2-mv b{font-size:10px;font-weight:600;color:var(--text2);letter-spacing:-.2px;
-  white-space:nowrap}
-.cfg2-mv span{font-size:9px;white-space:nowrap;letter-spacing:-.1px}
-.cfg2-tdy{font-style:normal;color:var(--text3);margin-right:2px}
+.cfg2-head span{display:block;font-size:clamp(10.5px,2.9vw,12px);color:var(--text3);font-weight:400;margin-top:3px}
+.cfg2-row{min-height:55px;padding-block:7px}
+.cfg2-row.grp{background:#f3f6fa}
+.cfg2-row[data-fold]{cursor:pointer}
+.cfg2-row.kid.hide,.cfg2-row:not(.folded) .cfg2-cnt{display:none}
+.cfg2-row.cfg-hi{background:#fff0d9;box-shadow:inset 3px 0 #f5782a}
+.cfg2-nm,.cfg2-v,.cfg2-mv,.cfg2-da{min-width:0;display:flex;flex-direction:column;gap:3px;overflow-wrap:anywhere}
+.cfg2-nm{align-items:flex-start;font-size:clamp(12px,3.4vw,14px);font-weight:600}
+.cfg2-name-btn,.cfg2-da{background:none;padding:0;margin:0;border:0;color:inherit}
+.cfg2-name-btn{display:flex;gap:4px;align-items:center;max-width:100%;text-align:left;font:inherit;cursor:pointer}
+.cfg2-tg{flex:none;color:#677993;transition:transform .18s ease}
+.cfg2-row.folded .cfg2-tg{transform:rotate(-90deg)}
+.cfg2-row.kid .cfg2-nm{padding-left:10px;position:relative;color:#435570;font-size:clamp(11.5px,3.1vw,13px);font-weight:400}
+.cfg2-row.kid .cfg2-nm::before{content:"";position:absolute;top:2px;left:0;width:5px;height:7px;
+  border-left:1px solid #a6b4c6;border-bottom:1px solid #a6b4c6;border-bottom-left-radius:2px}
+.cfg2-state{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.cfg2-chip{font-size:10px;line-height:15px;font-weight:500;border-radius:4px;padding:0 5px;white-space:nowrap}
+.cfg2-cnt{font:500 11px var(--ink-number);color:var(--text2)}
+.cfg2-v,.cfg2-mv,.cfg2-da{align-items:flex-end;text-align:right;font:500 var(--cfg-num)/1.25 var(--ink-number);font-variant-numeric:tabular-nums}
+.cfg2-row :is(b,i,em){font-weight:inherit;font-style:normal}
+.cfg2-row :is(.cfg2-v span,.cfg2-mv span,.cfg2-pp){font:400 var(--cfg-sub)/1.25 var(--ink-number);color:#63728a}
+.cfg2-row :is(.cfg2-nm>*,.cfg2-v>*,.cfg2-mv>*,.cfg2-da>*){max-width:100%;min-width:0}
+button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
+.cfg2-da.no-amount .cfg2-pp{color:#198449}
+.cfg2-da.go:not(.no-amount) i,.cfg2-da.go.no-amount em{text-decoration:underline;text-underline-offset:3px;text-decoration-color:#98a7bc}
+.cfg2-da[data-fix] i{font-size:12px;font-family:inherit}
+.cfg-acts{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px var(--cfg-pad) 22px}
+.cfg-acts .btn{width:100%;margin:0}
+.cfg-sheet .cfg-acts .btn-ghost{background:#fff;border:1px solid #ced6e1}
+
 
 /* ---------- 目标比例编辑器 ---------- */
 .tghead{font-size:12px;color:var(--text3);margin:12px 0 2px;font-weight:600}
@@ -1621,7 +1611,8 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 /* 份额核对页的流水框：固定高度、框内滚动，表头留在框外不动 */
 /* 252 而不是整行高：最后一行露小半截，一眼就知道框里还能往下滚 */
 .sc-txwrap{max-height:252px;overflow-y:auto;-webkit-overflow-scrolling:touch;
-  overscroll-behavior:contain;margin:0 -4px;padding:0 4px}
+  overscroll-behavior:contain;margin:0 -4px;scrollbar-width:none}
+.sc-txwrap::-webkit-scrollbar{display:none}
 .sc-txr{cursor:pointer;-webkit-tap-highlight-color:transparent;
   border-radius:6px;padding-left:4px;padding-right:4px}
 .sc-txr:active{background:#F5F7FA}
@@ -2051,7 +2042,7 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .ink-metric>small{font:400 11px var(--ink-number);color:#d4dde9}
 .ink-positions,.ink-shortcuts,.wrap[data-ink="watch"] .wtcard,.ink-tabs{
   position:relative;background:white;margin:-19px calc(-1 * var(--pad)) 0;border-radius:19px 19px 0 0}
-.ink-positions{--barcols:minmax(0,1fr) max(12%,41px) 24% 23%;--inset:max(14px,var(--pad));padding:0 var(--inset) 3px}
+.ink-positions{--inset:max(14px,var(--pad));padding:0 var(--inset) 3px}
 .ink-hlist{position:sticky;top:var(--tb,58px);z-index:10;background:#fff;margin:0 calc(-1 * var(--inset));border-radius:19px 19px 0 0}
 .ink-hline{display:flex;align-items:center;justify-content:space-between;gap:10px;height:50px;padding:0 max(16px,var(--pad))}
 .ink-hline strong{font-size:16px;margin-right:auto}
@@ -2075,28 +2066,29 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .ink-positions :is(.bar-pct,.bar-ret,.bar-amt){font-family:var(--ink-number);min-width:0;white-space:normal;overflow-wrap:anywhere}
 .ink-positions .bar-pct{padding-right:0;font-size:12px;color:#546177}
 .ink-positions .bar-amt,.ink-positions .bar-ret{font-size:clamp(12px,3.55vw,14px);font-weight:500}
-.ink-positions :is(.bv1,.bar-day,.bp-cur,.bp-tgt){font-weight:500;white-space:normal;overflow-wrap:anywhere}
+.ink-positions :is(.bv1,.bar-day,.bp-cur,.bp-tgt){min-width:0;max-width:100%;font-weight:500;white-space:normal;overflow-wrap:anywhere}
 .ink-positions .bar-day,.ink-positions .bp-tgt{font-size:clamp(10px,2.95vw,11.8px);margin-top:4px}
 .ink-positions .bd-today{font-family:inherit;font-size:9px}
 .ink-shortcuts{display:grid;grid-template-columns:repeat(4,1fr);padding:15px 6px 13px}
 .ink-shortcuts .qitem{font-size:12px;color:var(--text)}
 .ink-shortcuts .ink-icon{width:24px;height:24px;color:var(--blue);fill:#ffe5cf}
-.ink-assets{background:#fff;margin:9px calc(-1 * var(--pad)) 0;padding-bottom:6px}
+.ink-assets{--asset-pad:var(--pad);background:#fff;margin:9px calc(-1 * var(--pad)) 0;padding-bottom:6px}
 .ink-dist{display:grid;grid-template-columns:37% minmax(0,1fr);gap:12px;align-items:center;padding:0 max(14px,var(--pad)) 13px}
 .ink-donut{position:relative;display:grid;height:116px;place-items:center}
 .ink-donut>div{width:100%;height:100%;position:absolute;inset:0}
 .ink-donut span{text-align:center;font-size:10px;color:var(--ink-muted)}
 .ink-donut b{display:block;font:450 clamp(14px,4.6vw,19px) var(--ink-number);color:var(--text)}
-.ink-legend>div{display:flex;align-items:center;gap:5px;min-height:27px;font-size:12px}
+.ink-legend>div{display:grid;grid-template-columns:8px minmax(4em,1fr) repeat(2,minmax(0,1fr));align-items:center;gap:5px;min-height:27px;font-size:12px}
 .ink-legend b,.ink-legend span{font:420 12.5px var(--ink-number)}
-.ink-legend b{margin-left:auto}
-.ink-legend span{min-width:40px;text-align:right;color:var(--ink-muted)}
+.ink-legend b,.ink-legend span{min-width:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ink-legend span{color:var(--ink-muted)}
 .ink-assets i{width:8px;height:8px;border-radius:2px;display:inline-block;flex:none}
-.ink-assets .ink-columns{display:grid;grid-template-columns:21% 22% 14% 21% 22%;gap:0;align-items:center;width:calc(100% - 2 * var(--pad));margin:0 var(--pad);padding:10px 0;border:0;border-bottom:1px solid var(--ink-edge);font:500 clamp(11px,3.15vw,13px)/1.38 var(--ink-number);text-align:right;overflow-wrap:anywhere;opacity:1}
-.ink-assets .ink-columns>span{min-width:0}
-.ink-assets .ink-columns span:first-child{display:flex;gap:5px;align-items:center;text-align:left;font:12px/1.4 "PingFang SC","Microsoft YaHei",sans-serif}
+.ink-assets .ink-columns{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));column-gap:var(--table-gap);align-items:center;width:calc(100% - 2 * var(--asset-pad));margin:0 var(--asset-pad);padding:10px 0;border:0;border-bottom:1px solid var(--ink-edge);font:500 clamp(11px,3.15vw,13px)/1.38 var(--ink-number);text-align:right;overflow-wrap:anywhere;opacity:1}
+.ink-assets .ink-columns>span{min-width:0;font-variant-numeric:tabular-nums}
+.wrap .ink-tight-number{letter-spacing:-.05em;text-wrap:balance}
+.ink-assets .ink-columns span:first-child{display:flex;gap:5px;align-items:center;text-align:left;font:clamp(11px,3.15vw,12px)/1.4 "PingFang SC","Microsoft YaHei",sans-serif}
 .ink-assets .ink-columns>span:nth-child(3){color:var(--ink-muted)}
-.ink-assets div.ink-columns{background:#f7f8fb;width:100%;margin:0;padding:8px var(--pad);color:var(--ink-muted);font-size:11px}
+.ink-assets div.ink-columns{background:#f7f8fb;width:100%;margin:0;padding:8px var(--asset-pad);color:var(--ink-muted);font-size:11px}
 .ink-week{margin-top:10px;background:white;padding:1px 14px 12px;border-radius:14px}
 /* 设置：入口、分组与数据源 */
 .wrap[data-ink="settings"]:before{content:"";background:var(--ink-bar);display:block;margin:0 calc(-1 * var(--pad));height:34px}
@@ -2168,7 +2160,10 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .wrap[data-ink="watch"] .wtcard .ink-hline{padding:0}
 .wrap[data-ink="watch"] .wt-row:not(.dragging){min-height:57px}
 .wrap[data-ink="watch"] .wt-head,.wrap[data-ink="watch"] .wt-row{padding-inline:0}
-.wrap[data-ink="watch"] .wt-head:not(.edit),.wrap[data-ink="watch"] .wt-body:not(.edit) .wt-row{grid-template-columns:minmax(0,1fr) 23% 20% 18%;gap:5px}
+.wrap[data-ink="watch"] .wt-head:not(.edit),.wrap[data-ink="watch"] .wt-body:not(.edit) .wt-row{column-gap:var(--table-gap)}
+.wt-head:not(.edit) .wt-hl{flex-wrap:wrap;row-gap:2px}
+.wt-head:not(.edit)>div:nth-child(3){text-align:center}
+.wt-body:not(.edit) :is(.wt-px,.wt-pct,.wt-chg){min-width:0;white-space:normal;overflow-wrap:anywhere}
 .wt-body:not(.edit) .wt-pct{border-radius:7px;text-align:center;padding:6px 0}
 .wt-body:not(.edit) .wt-pct[data-trend=up]{background:#fff0ef}
 .wt-body:not(.edit) .wt-pct[data-trend=down]{background:#e9f9ef}
@@ -2195,9 +2190,11 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
  .ink-entry{gap:9px;padding-inline:12px}
  .ink-entry small,.ink-tiles small{font-size:11px}
  .ink-tiles button{padding:13px}
- .ink-legend>div,.ink-legend b,.ink-legend span{font-size:11px;gap:3px}
+ .ink-legend>div,.ink-legend b,.ink-legend span{font-size:11px}
  .ink-dist{grid-template-columns:34% minmax(0,1fr);padding-inline:9px;gap:8px}
- .ink-assets .ink-columns span:first-child{font-size:11px}
+ .ink-assets{--asset-pad:clamp(5px,calc((100vw - 302px)/2),9px)}
+  .ink-assets .ink-columns span:first-child{font-size:11px;gap:3px}
+  .ink-assets .ink-columns i{width:6px;height:6px}
  .wrap[data-ink="quote"] .qh-r{gap:8px}
  .wrap[data-ink="quote"] .qs b{font-size:11px}
  .wrap[data-ink="watch"] .hidx .hv{font-size:15px}
@@ -2312,16 +2309,7 @@ select.esel{width:96px;height:32px;padding:0 20px 0 9px;font-size:13px;flex-shri
 .ink-secondary .cumgrid{grid-template-columns:repeat(2,minmax(0,1fr));overflow-wrap:anywhere}
 .ink-secondary .week7,.ink-week .week7{gap:3px}
 .ink-secondary .week7 .wd .v,.ink-week .week7 .wd .v{font:500 clamp(10px,2.8vw,12px) var(--ink-number);letter-spacing:-.25px;white-space:normal;overflow-wrap:anywhere}
-.ink-secondary .tiertip{font-size:12px;line-height:1.6;color:var(--text2)}
-.ink-secondary :is(.cfg2-head,.cfg2-row){grid-template-columns:1fr .84fr 1fr 1.12fr;column-gap:4px;padding-inline:10px}
-.ink-secondary .cfg2-row.grp{margin-inline:4px;padding-inline:6px}
-.ink-secondary :is(.cfg2-v,.cfg2-mv,.cfg2-da){min-width:0;text-align:right;font-family:var(--ink-number);overflow-wrap:anywhere}
-.ink-secondary .cfg2-v b{font:500 12px var(--ink-number)}
-.ink-secondary .cfg2-mv b,.ink-secondary .cfg2-mv span,.ink-secondary .cfg2-da i{white-space:normal;font-size:10.5px;font-weight:500}
-.ink-secondary .cfg2-da-hd{flex-wrap:wrap;justify-content:flex-end;row-gap:2px;max-width:100%}
-.ink-secondary .cfg2-chip{font-family:"Microsoft YaHei",sans-serif}
 @media(max-width:374px){
-  .ink-secondary .cfg2-da-hd{flex-direction:column;align-items:flex-end}
   .ink-secondary .week7.lg{margin-inline:-9px}
 }
 @media(max-width:350px){
