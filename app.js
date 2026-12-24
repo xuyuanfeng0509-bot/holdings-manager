@@ -167,8 +167,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.365";
-  const APP_BUILD = "2.10.365";
+  const APP_VER = "v2.10.366";
+  const APP_BUILD = "2.10.366";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -8072,9 +8072,7 @@
         "</div>";
     };
 
-    /* 大类行点开 → 原地展开这个大类下的基金清单；点清单里的基金才进详情页。
-       子类行（↳ 标普500、↳ 中证A500…）本身只对应一只基金，不给展开 —— 点开还是同一只，纯重复。
-       灵活储蓄也不参与：现金没有净值详情页。 */
+    /* 大类展开的是子类。一类只有一只基金时，偏离金额可进入详情。 */
     const isCashRow = (h) => h.kind === "cash" || String(h.code) === "CASH";
     const fundsIn = (keys) => held().filter((h) => !isCashRow(h) && keys.indexOf(allocKey(h)) >= 0);
     /* 这一组只有一只基金时返回它的代码 —— 用来把「还差 X 元」做成可点的入口 */
@@ -8086,28 +8084,38 @@
     const soloKidCode = (k) => k.codes.length === 1 ? k.codes[0] : "";
 
     const folds = cfgFoldSet();
+    let focusKey = String(S.cfgFocus || "");
+    let hasKids = false;
     let html = "";
     d.groups.forEach((g) => {
       if (g.mv < 0.005) return;                 // 没买过整组不显示
       const gc = pctOf(g.mv);
-      const kids = g.kids.filter(heldLeaf);
+      const heldKids = g.kids.filter(heldLeaf);
+      /* 子类成员是大类成员的子集。大类还有直属持仓时，即使只剩一个子类也要保留明细。
+         仅合并展示，保留原分组用于编辑、偏离计算和再平衡。留空随大类，明确的 0% 单独比较。 */
+      const only = heldKids.length === 1 ? heldKids[0] : null;
+      const merge = only && only.codes.length === g.codes.length &&
+        (only.tgt == null || only.tgt === g.tgt);
+      const kids = merge ? [] : heldKids;
+      if (merge && focusKey === only.key) focusKey = g.key;
+      if (kids.length) hasKids = true;
       /* 与再平衡一致：固定子类分别计偏离，可选细分不能将整类目标重复计入。 */
       const gAmt = g.fixedKids
-        ? kids.reduce((a2, k) => a2 + amountOf(k), 0)
+        ? heldKids.reduce((a2, k) => a2 + amountOf(k), 0)
         : amountOf(g);
-      const folded = folds.has(g.key);
+      const folded = kids.length > 0 && folds.has(g.key);
       /* 大类行只做汇总 —— 详情入口在下面那句「还差 X 元」上；
          左边箭头点一下把这个大类下的子类收起来（没有子类的大类不给箭头） */
       html += cfgRow(g.label, "grp", gc, g.tgt, gc - Number(g.tgt), gAmt, false,
         soloCodeOf(g.keys), "data-ck", g.key,
         { foldKey: kids.length ? g.key : "", folded: folded, kidCount: kids.length,
-          mv: g.mv, cum: g.cum });
+          splitTarget: merge && only.splitTarget, mv: g.mv, cum: g.cum });
       kids.forEach((k) => {
         const c = pctOf(k.mv);
         const unset = k.tgt == null;
         const kt = unset ? g.tgt : Number(k.tgt);
         const code = soloKidCode(k);
-        /* 子类行只展示，不可展开 —— 它下面只有一只基金，点开就是同一只 */
+        /* 子类行不再展开，多只基金共用一行时不跳到其中某一只。 */
         html += cfgRow(k.label, "kid", c, kt, c - kt, unset ? 0 : amountOf(k),
           unset, code, "data-lk", k.key, { parent: g.key, folded: folded, mv: k.mv,
           user: !!k.user, splitTarget: k.splitTarget, cum: k.cum });
@@ -8117,7 +8125,6 @@
     const preview = viewKey !== autoKey;
     const actual = tierOf(autoKey);
     const stage = tierOf(viewKey);
-    const hasKids = d.groups.some(g => g.mv >= 0.005 && g.kids.some(heldLeaf));
     $("view").innerHTML =
       '<div class="ink-hero cfg-summary">' + inkWave +
         '<div class="cfg-summary-top"><div><div class="ink-heading">配置总市值（元）</div>' +
@@ -8204,10 +8211,9 @@
       };
     });
     /* 从基金详情页点「配置」跳过来：滚到所属分组/子类，亮一下告诉用户落点 */
-    if (S.cfgFocus) {
-      const fk = String(S.cfgFocus);
+    if (focusKey) {
       S.cfgFocus = "";
-      const q = (attr) => '.cfg2-row[' + attr + '="' + fk.replace(/"/g, '\\"') + '"]';
+      const q = (attr) => '.cfg2-row[' + attr + '="' + focusKey.replace(/"/g, '\\"') + '"]';
       const node = document.querySelector(q("data-lk")) || document.querySelector(q("data-ck"));
       if (node) {
         /* 落点如果被折在某个大类里，先把它展开，不然滚过去是一片空白 */
@@ -21116,8 +21122,8 @@
       "信息 → 复盘，按日期打开对应的组合复盘。已读内容收在「已读复盘」，估算涨跌以当期复盘原文为准。",()=>serviceTab("alerts","review")],
     ["closed","清仓分析","清仓记录 已清仓 清仓收益",
       "我的 → 清仓分析。查看已清仓资产的历史表现，点资产可继续查看详情。",()=>goClosedPage()],
-    ["config","资产配置","配置页 查看配置 配置阶段 资产分布 分类占比 目标偏离 全部收起 全部展开 再平衡",
-      "我的 → 资产分布 → 查看配置。对照实际占比、目标和偏离，点分类展开，或一次收起、展开所有分类。预览阶段不会改变实际阶段。"],
+    ["config","资产配置","配置页 查看配置 配置阶段 资产分布 分类占比 目标偏离 全部收起 全部展开 再平衡 配置子类 合并显示",
+      "我的 → 资产分布 → 查看配置。若一个大类的持仓都在同一子类，且子类目标与大类一致或随大类，只显示大类。点带箭头的分类可展开或收起，也可一次展开或收起全部。预览阶段不会改变实际阶段。"],
     ["ratio","修改比例","目标比例 目标占比 修改目标 调整比例 配置比例 资产比例 改比例 目标配置 仓位比例",
       "设置 → 持仓管理 → 目标比例，或我的 → 资产分布 → 查看配置 → 修改比例。确认阶段后编辑并保存。持仓上行是实际占比，下行是同类基金共用的目标。细分留空随大类，填写时合计应等于大类，0% 表示零目标。",()=>openTargetsEditPage(),"修改目标比例"],
     ["budget","按结余分配","结余分配 结余 投入金额 每月投入 月投入 分配收入",
