@@ -746,19 +746,11 @@ body{overscroll-behavior-y:contain}
 /* 首页指数选择 */
 /* 已选的指数做成小胶囊，点 × 直接撤掉 */
 .hp-chips{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;min-height:28px}
-.hp-chip{display:inline-flex;align-items:center;gap:6px;background:var(--blue-soft);color:var(--blue);
+.hp-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;overflow-wrap:anywhere;background:var(--blue-soft);color:var(--blue);
   font-size:12.5px;padding:5px 9px;border-radius:8px;line-height:1.2}
 .hp-chip b{font-size:13px;font-weight:400;opacity:.6}
 .hp-empty{font-size:12px;color:var(--text3)}
-/* 搜索行：输入框 + 按钮并排，省一层高度（弹层本来就装不下多少） */
-.hp-search{display:flex;gap:8px;margin:0 0 4px}
-.hp-search input{flex:1;min-width:0;height:42px;border-radius:11px;border:1px solid var(--line);
-  padding:0 12px;font-size:14px;font-family:inherit;background:#fff;color:var(--text)}
-.hp-search .btn{width:auto;flex:0 0 auto;padding:0 18px;height:42px}
-/* 结果行第二行的小字（.sub2 原来只写在 .kv 里，这里补一份） */
-.hp-i .sub2{display:block;font-size:10.5px;color:var(--text3);font-weight:400;
-  margin-top:2px;line-height:1.3}
-.hp-i{display:flex;align-items:center;justify-content:space-between;padding:11px 2px;
+.hp-i{display:flex;align-items:center;justify-content:space-between;padding:11px 2px;width:100%;
   border-bottom:1px solid var(--line);font-size:14px;color:var(--text)}
 .hp-i:last-of-type{border-bottom:0}
 .hp-i.on{color:var(--blue);font-weight:600}
@@ -1029,6 +1021,30 @@ body{overscroll-behavior-y:contain}
 @keyframes pop{from{transform:scale(.93);opacity:0}to{transform:scale(1);opacity:1}}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;padding:12px 2px 6px}
 .sheet-head h3{margin:0;font-size:16px;font-weight:600}
+/* 添加自选：只让候选列滚动，输入与清空按钮留在列表上方。 */
+.watch-search{display:flex;align-items:center;gap:8px;margin:4px 0 0;padding-left:12px;
+  height:45px;border-radius:11px;background:#f7f8fb;border:1px solid var(--line);color:var(--text3)}
+.watch-search:focus-within{border-color:var(--blue);background:white}
+.watch-search .ink-icon{width:17px;height:17px}
+.watch-search input{flex:1;min-width:0;height:100%;border:0;padding:0 4px 0 0;outline:none;
+  font:inherit;font-size:15px;color:var(--text);background:transparent;appearance:none;-webkit-appearance:none}
+.watch-search input::placeholder{color:var(--text3)}
+.watch-search input::-webkit-search-cancel-button,.watch-search input::-webkit-search-decoration{-webkit-appearance:none;display:none}
+.watch-search button{display:grid;place-items:center;flex:none;width:39px;height:41px;margin-left:-7px}
+.watch-search button span{display:block;background:#8994a5;color:white;border-radius:50%;width:17px;height:17px;font:16px/17px Arial,sans-serif}
+#wList,#hpRes{max-height:min(322px,calc(82vh - 158px));max-height:min(322px,calc(82dvh - 158px));
+  overflow-y:auto;overscroll-behavior:contain;margin-top:5px}
+#hpRes{max-height:clamp(110px,36vh,286px);max-height:clamp(110px,36dvh,286px)}
+.wspick{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:54px;
+  width:100%;padding:9px 7px;text-align:left;font-size:14px;color:var(--text);border-bottom:1px solid var(--line)}
+.wspick:last-child{border-bottom:0}
+.wspick[aria-selected=true],.wspick:active{background:var(--blue-soft);border-radius:8px}
+.wspick span{min-width:0;overflow-wrap:anywhere;line-height:1.35;font-weight:550}
+.wspick small{display:block;color:var(--text3);font-size:11.5px;margin-top:3px;font-weight:400}
+.wspick b{flex:none;color:var(--blue-deep);font-weight:550;font-size:13px}
+.wspick[aria-disabled=true] b{color:var(--text3);font-weight:400}
+#wSearchStatus:not(:empty),#hpTip:not(:empty){font-size:13px;text-align:center;color:var(--text2);padding:13px 0 3px}
+#wSearchStatus.warn,#hpTip.warn{color:#974417}
 /* 注销账号：删除范围清单（2026-12-09）。两列对齐，「删掉什么」要能一眼扫完 */
 .pg-list{border:1px solid var(--line);border-radius:12px;padding:1px 12px}
 .pg-list>div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;
@@ -2215,7 +2231,8 @@ button.ink-aux{padding-inline:12px 0}
 .ql-watch:not(:disabled):active{background:#db5415}
 .qfunds#qLinks{padding-top:0}
 #qLinks [hidden]{display:none}
-.ql-tabs{display:grid;grid-template-columns:var(--cols-3);border-bottom:1px solid var(--line);margin-bottom:9px;
+.ql-title{margin:0 0 9px;line-height:43px;color:var(--text);font-size:14px;font-weight:650;border-bottom:1px solid var(--line)}
+.ql-tabs{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);border-bottom:1px solid var(--line);margin-bottom:9px;
   position:sticky;top:var(--tb,0px);z-index:7;background:var(--card)}
 .ql-tabs button{padding:0;font-size:14px;color:var(--text2);min-height:43px;position:relative}
 .ql-tabs button[aria-pressed=true]{color:var(--blue);font-weight:650}
@@ -2274,9 +2291,10 @@ button.ink-aux{padding-inline:12px 0}
 .wrap[data-ink="watch"] .wt-head,.wrap[data-ink="watch"] .wt-row{padding-inline:0}
 .wrap[data-ink="watch"] .wt-head:not(.edit),.wrap[data-ink="watch"] .wt-body:not(.edit) .wt-row{column-gap:var(--table-gap)}
 .wt-head:not(.edit) .wt-hl{flex-wrap:wrap;row-gap:2px}
-.wt-head:not(.edit)>div:not(.wt-hl){text-align:center}
-.wt-body:not(.edit) :is(.wt-px,.wt-pct,.wt-chg){min-width:0;text-align:center;white-space:normal;overflow-wrap:anywhere}
-.wt-body:not(.edit) .wt-pct{border-radius:7px;padding:6px 0}
+/* 保留等宽四列。末列标题和涨跌额沿用右对齐，涨跌幅底色在列内按数字宽度伸缩。 */
+.wt-head:not(.edit)>div:not(.wt-hl):not(:last-child),.wt-body:not(.edit) :is(.wt-px,.wt-pct){text-align:center}
+.wt-body:not(.edit) :is(.wt-px,.wt-pct,.wt-chg){min-width:0;white-space:normal;overflow-wrap:anywhere}
+.wt-body:not(.edit) .wt-pct{justify-self:center;width:fit-content;min-width:min(100%,4.45em);max-width:100%;border-radius:7px;padding:6px .48em}
 .wt-body:not(.edit) .wt-pct[data-trend=up]{background:#fff0ef}
 .wt-body:not(.edit) .wt-pct[data-trend=down]{background:#e9f9ef}
 .wtcard :is(.wt-pct,.wt-px,.wt-chg){font:450 clamp(11px,3.4vw,14px) var(--ink-number)}
@@ -2484,6 +2502,16 @@ button.ink-aux{padding-inline:12px 0}
 .dc h4{font-size:15px;margin:17px 0 6px}
 .dc p{font-size:13px;color:var(--text2);margin:7px 0 10px}
 .dc .dc-warn{color:#ad531b;background:#fff2e1;border-radius:10px;padding:10px}
+.lh .sum3{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.lh .sum3 .item{background:#f6f6f5;box-shadow:none;padding:9px}
+.lh .sum3 .v{font-size:14px}
+.lh .dc-card{padding:6px 11px}
+.lh summary{font-size:14px;font-weight:600;cursor:pointer;padding:6px 0}
+.lh .lh-item{border-top:1px solid var(--line);padding:9px 0;color:var(--text2);font-size:13px}
+.lh .lh-item b{display:block;color:var(--text);font-weight:550;margin-bottom:3px}
+.lh details button{display:block;background:none;border:0;padding:6px 0;color:#ad531b;font-size:13px;font-weight:550}
+.lh .lh-ok{padding:14px;text-align:center;margin-top:12px}
+.lh .lh-ok p{margin:4px 0 0}
 .dc-card{background:var(--card,#fff);border:1px solid var(--line,#e4e5e8);border-radius:15px;margin:9px 0;padding:10px 12px}
 .dc-line,.dc-grid{display:grid;align-items:center;gap:8px;min-width:0;grid-template-columns:repeat(2,minmax(0,1fr))}
 .dc-line{padding:5px 0;grid-template-columns:minmax(68px,auto) minmax(0,1fr);font-size:13px}

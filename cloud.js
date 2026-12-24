@@ -263,7 +263,18 @@
     async upsert(table, rows, onConflict) {
       await ensureToken();
       let q = cloud.database.from(table).upsert(rows, onConflict ? { onConflict } : undefined);
-      return unwrap(await q.select());
+      const data = unwrap(await q.select());
+      /* main 设置整行提交，只有显式指定账号的设置保存才核对回执。 */
+      const pref = table === "app_state" && rows.length === 1 && rows[0]?.key === "main" && rows[0];
+      if (pref?.owner_id) {
+        const row = Array.isArray(data) && data.length === 1 && data[0];
+        const ordered = value => JSON.stringify(value, (k,v) => v && typeof v === "object" && !Array.isArray(v)
+          ? Object.fromEntries(Object.keys(v).sort().map(key => [key,v[key]])) : v);
+        if (!row || row.key !== pref.key || String(row.owner_id) !== String(pref.owner_id) ||
+            !row.value || typeof row.value !== "object" || Array.isArray(row.value) || ordered(pref.value) !== ordered(row.value))
+          throw Error("无法确认设置已保存，请刷新后核对");
+      }
+      return data;
     },
 
     /* ---------- 文件 ---------- */
