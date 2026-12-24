@@ -167,8 +167,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.367";
-  const APP_BUILD = "2.10.367";
+  const APP_VER = "v2.10.369";
+  const APP_BUILD = "2.10.369";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -4698,8 +4698,8 @@
   function quoteLinkPanel(assets) {
     return '<div class="card qfunds" id="qLinks">'+
       '<div class="ql-tabs" role="group" aria-label="行情相关内容">'+
-      '<button data-panel="stocks">成分股</button><button data-panel="funds">关联基金</button>'+
-      '<button data-panel="held">相关资产</button></div>'+
+      '<button data-panel="held">相关资产</button><button data-panel="stocks">成分股</button>'+
+      '<button data-panel="funds">关联基金</button></div>'+
       '<div id="qlHeld">'+assets+'</div><div id="qlList" hidden></div></div>';
   }
   function shelfList(s) {
@@ -8734,9 +8734,8 @@
       '" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
 
-  /* ---------- 持仓排序：收益率 / 收益金额 / 市值 ---------- */
-  /* 点顶栏 ⇅ 展开排序条；存 prefs.holdSort = {by, dir}，默认市值降序 */
-  const SORT_LABEL = { value: "市值", rate: "收益率", pnl: "浮动盈亏", cost: "总投入" };
+  /* 每次进入持仓默认按收益率降序。手选排序仅保留到离开本页。 */
+  const SORT_LABEL = { share: "占比", target: "目标", value: "持有市值", daily: "单日收益", pnl: "持有收益", rate: "收益率" };
   const CAT_COLOR = {
     "债券": "#2F5FA8", "A股": "#3D7EDB", "日股": "#9BA8BC", "港股": "#7C6BD0",
     "黄金": "#C4862B", "标普": "#2E7D5B", "标普100": "#4C8F72", "纳指": "#38A169", "灵活储蓄": "#A3ABB6"
@@ -8783,7 +8782,7 @@
   function inkFundName(h) {
     return esc(h.name || h.code).replace(/(\d+ETF联接[A-Z])$/, '<span class="ink-suffix">$1</span>');
   }
-  function holdSortCfg() { return S.inkSort || { by: "value", k: -1 }; }
+  function holdSortCfg() { return S.inkSort || { by: "rate", k: -1 }; }
 
   /* 每只基金「自己最近一个有净值的交易日」的盈亏 —— 列表市值下面那行小字。
      今天出了净值就是今天；这只还没出就退回它上一个交易日，
@@ -8832,14 +8831,29 @@
 
     // 灵活储蓄不是基金，不参与排序，也不出现在这张条形图里（它挪到「我的」页顶部显示）
     const funds = held().filter((h) => h.kind !== "cash");
+    // 同页刷新、切分类或切换金额可见性时保留手选；跨页返回（含详情返回）恢复默认。
+    if (!S._sameScreen) S.inkSort = null;
     const sm = holdSortCfg();
 
     const hideAmounts = amountHidden();
     const dayPnlOf = lastDayPnl();
-
-    const mkItem = (h) => ({ h: h, val: val(h), pnl: pnlOf(h), cost: Number(h.cost) || 0, rate: rateOf(h),
-      dpnl: dayPnlOf(h.code), day: dayPnlOf.dateOf(h.code),
-      prev: dayPnlOf.prevOf(h.code) });
+    const todayKey = today();
+    // 占比和配置页使用同一个总额。切换分类时分母仍包含灵活储蓄。
+    const allVal = held().reduce((a, h) => a + val(h), 0);
+    const pctOf = (o) => allVal > 0 ? o.val / allVal * 100 : 0;
+    const targetGroups = allocGroups(activeTierKey()).groups;
+    const itemsByFund = funds.map((h) => {
+      const row = fundAllocRow(h, targetGroups);
+      const target = row && (row.tgt > 0 || row.splitTarget) ? row.tgt : null;
+      return { h, val: val(h), pnl: pnlOf(h), cost: Number(h.cost) || 0, rate: rateOf(h), target,
+        dpnl: dayPnlOf(h.code), day: dayPnlOf.dateOf(h.code), prev: dayPnlOf.prevOf(h.code) };
+    });
+    // 当天净值未动时列表沿用上一笔非零收益。只影响单行显示和排序，汇总仍取原始 dpnl。
+    const listedDayPnl = (o) => {
+      if (o.dpnl == null) return null;
+      return o.day === todayKey && Math.abs(o.dpnl) < 0.0005 && o.prev && Math.abs(o.prev.pnl) >= 0.0005
+        ? o.prev.pnl : o.dpnl;
+    };
     const sumOf = (items) => {
       const v = items.reduce((a, x) => a + x.val, 0);
       const p = items.reduce((a, x) => a + x.pnl, 0);
@@ -8858,17 +8872,31 @@
       return { val: v, pnl: p, cost: c, rate: c > 0 ? p / c : 0,
         dpnl: got ? +d.toFixed(2) : null, day: dayKeys.length === 1 ? dayKeys[0] : "", n: items.length };
     };
-    const metricOf = (o) => (sm.by === "rate" ? o.rate
-      : sm.by === "pnl" ? o.pnl
-      : sm.by === "cost" ? o.cost : o.val);
-    const byMetric = (a, b) => (metricOf(a) - metricOf(b)) * sm.k;
+    const metricOf = (o) => {
+      switch (sm.by) {
+        case "share": return pctOf(o);
+        // 美股同一子类的基金共用一个目标，不能按基金只数叠加。
+        case "target": return o.items ? o.items[0].target : o.target;
+        case "daily": return listedDayPnl(o);
+        case "pnl": return o.pnl;
+        case "rate": return o.rate;
+        default: return o.val;
+      }
+    };
+    const byMetric = (a, b) => {
+      const x = metricOf(a), y = metricOf(b);
+      // 未设目标、待更新始终排在已知数值之后，真实的 0 正常参与排序。
+      if (!Number.isFinite(x)) return Number.isFinite(y) ? 1 : 0;
+      if (!Number.isFinite(y)) return -1;
+      return (x - y) * sm.k;
+    };
 
     /* 配置页的分组用于筛选。自建大类同时接收直属基金和子类中的基金。 */
     const groups = [];
     const layout = catCfg();
     allocTree(layout).forEach((g) => {
       if (g.key === "灵活储蓄") return;
-      const pick = (k) => funds.filter((h) => allocKey(h) === k).map(mkItem);
+      const pick = (k) => itemsByFund.filter((x) => allocKey(x.h) === k);
       if (g.kids) {
         const kids = [];
         g.kids.concat(layout.kids[g.key] || []).forEach((k) => {
@@ -8878,12 +8906,10 @@
         const others = pick(g.key + "·其他");
         if (others.length && !kids.some((k) => k.key === g.key + "·其他")) kids.push(Object.assign({ key: g.key + "·其他", label: "其他", items: others }, sumOf(others)));
         if (!kids.length) return;
-        kids.sort(byMetric);
         groups.push(Object.assign({ key: g.key, label: g.label, kids: kids }, sumOf(kids)));
       } else {
-        const items = funds.filter((h) => catParent(allocKey(h)) === g.key).map(mkItem);
+        const items = itemsByFund.filter((x) => catParent(allocKey(x.h)) === g.key);
         if (!items.length) return;
-        items.sort(byMetric);
         groups.push(Object.assign({ key: g.key, label: g.label, items: items }, sumOf(items)));
       }
     });
@@ -8893,7 +8919,7 @@
       return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
     });
 
-    // 只列有持仓的大类，显示顺序与资产明细一致。
+    // 筛选菜单只列有持仓的大类，沿用分类设置的顺序。
     let cur = S.holdCat || "全部";
     if (cur !== "全部" && !groups.some((g) => g.key === cur)) cur = "全部";
 
@@ -8907,7 +8933,6 @@
       if (g.key === "美股") return;
       pickFunds(g).forEach((x) => flatFunds.push(x));
     });
-    flatFunds.sort(byMetric);
 
     const curGroup = groups.find((g) => g.key === cur) || null;
 
@@ -8915,11 +8940,6 @@
       ? (usGroup ? pickFunds(usGroup).concat(flatFunds) : flatFunds)
       : (curGroup ? pickFunds(curGroup) : []);
 
-    /* 分母 = **全部持仓**（含灵活储蓄），和配置页同一个口径。
-       2026-12-03 用户选 2：两页的「占比」必须同一个分母，否则同一笔钱在两页
-       显示成两个数（现金 2000 会把配置页的比例摊薄到 79.5%）。
-       代价：这张表加总只有 ~80%，因为现金不在列表里 —— 表头写「占总额」把话说明白。 */
-    const allVal = held().reduce((a, h) => a + val(h), 0);
     const showVal = showFunds.reduce((a, x) => a + x.val, 0);
     const showPnl = showFunds.reduce((a, x) => a + x.pnl, 0);
     /* 持仓投入 = 当前持仓的成本合计（确认金额 + 手续费，卖出后按份额比例扣减）。
@@ -8937,16 +8957,9 @@
     /* 金额 / 昨日收益：上行是市值，下行是最近一个交易日赚/亏的钱（红涨绿跌）。
        这一列和支付宝的「金额/昨日收益」一个意思，看的是仓位大小和最新一天的波动 */
     const dayCellOf = (o) => {
-      if (o.dpnl == null) return '<div class="bar-day wait">待更新</div>';
-      let p = Number(o.dpnl) || 0;
-      /* 净值日是今天才写「今日」；这只还没出净值时，显示的是它上一个交易日，
-         那就什么都不写（也不能写「待更新」，用户要看的是数） */
-      let isToday = o.day === today();
-      /* 今天净值没动（0.00）的那几只：别挂个「今日 0.00」，退回上一交易日的收益 */
-      if (isToday && Math.abs(p) < 0.0005 && o.prev && Math.abs(o.prev.pnl) >= 0.0005) {
-        p = Number(o.prev.pnl) || 0;
-        isToday = false;
-      }
+      const p = listedDayPnl(o);
+      if (p == null) return '<div class="bar-day wait">待更新</div>';
+      const isToday = o.day === todayKey && p === o.dpnl;
       return '<div class="bar-day num" style="color:' + inkColor(p) + '">' +
         (isToday ? '<span class="bd-today">今日</span>' : "") +
         inkAmount(p,false,true) + "</div>";
@@ -8969,16 +8982,8 @@
     /* 条形换成数字：这只占「全部持仓市值」的百分比（实际配置）+ 该分类的推荐配置。
        占比分母固定用全部持仓（不随筛选变），否则切到某个分类每只都接近 100%；
        推荐值取当前档位（按灵活储蓄余额自动选档）的目标比例 */
-    const pctOf = (o) => (allVal > 0 ? (Number(o.val) || 0) / allVal * 100 : 0);
-    const targetGroups = allocGroups(activeTierKey()).groups;
-    const tgtOf = (o) => {
-      if (!o.h) return null;
-      const row = fundAllocRow(o.h, targetGroups);
-      if (!row || row.tgt == null) return null;
-      return row.tgt > 0 || row.splitTarget ? row.tgt : null;
-    };
     const pctCell = (o) => {
-      const tg = tgtOf(o);
+      const tg = o.target;
       return '<div class="bar-pct">' +
         '<div class="bp-cur">' + inkPercent(pctOf(o)) + "</div>" +
         (o.h ? '<div class="bp-tgt">' + (tg != null ? inkPercent(tg) : "—") + "</div>" : "") +
@@ -9144,16 +9149,16 @@
       if (!usGroup) return;
       rows.push(groupRow({ label: usGroup.key, val: usGroup.val, pnl: usGroup.pnl, cost: usGroup.cost,
         rate: usGroup.rate, dpnl: usGroup.dpnl, day: usGroup.day }, "g1", ""));
-      usGroup.kids.forEach((k) => {
+      usGroup.kids.slice().sort(byMetric).forEach((k) => {
         rows.push(groupRow(k, "g2", "└"));
-        k.items.forEach((x) => rows.push(fundRow(x)));
+        k.items.slice().sort(byMetric).forEach((x) => rows.push(fundRow(x)));
       });
     };
 
     const rows = [];
     if (cur === "全部") {
       // 全部视图一律单只平铺，不做任何分组（美股的分组只在点「美股」时出现）
-      funds.map(mkItem).sort(byMetric).forEach((x) => rows.push(plainRow(x)));
+      itemsByFund.slice().sort(byMetric).forEach((x) => rows.push(plainRow(x)));
     } else if (cur === "美股") {
       pushUsBlock(rows);
     } else {
@@ -9161,11 +9166,19 @@
     }
     const bars = rows.join("");
 
-    const sortButton = (by, label) => `<button type="button" data-sort="${by}" class="${by===sm.by ? "active" : ""}" aria-label="${label.replace("<br>", " ")}排序">${label}<i>${by===sm.by ? (sm.k<0 ? "▾" : "▴") : "⇅"}</i></button>`;
+    const sortButton = (by) => {
+      const label = SORT_LABEL[by], current = sm.by === by;
+      const active = current && !!S.inkSort;
+      const direction = sm.k < 0 ? "降序" : "升序";
+      const hint = active ? "当前" + direction + "，再点切换为" + (sm.k < 0 ? "升序" : "降序") : "点击降序排列";
+      const arrow = current ? '<i aria-hidden="true">' + (sm.k < 0 ? "▼" : "▲") + '</i>' : "";
+      return `<button type="button" data-sort="${by}" class="${active ? "active" : ""}" aria-pressed="${active}" aria-label="按${label}排序，${hint}">${arrow}${label}</button>`;
+    };
+    const sortPair = (top, bottom) => '<span class="bar-sort-pair">' + sortButton(top) + sortButton(bottom) + '</span>';
     const barHead = `<div class="ink-hlist"><div class="ink-hline"><strong>持有中 <em>${catN}</em></strong>
       <button class="bh-cat" id="bhCat" type="button"><span class="v">${esc(cur==="全部" ? "全部分类" : cur)}</span>${inkIcon("down")}</button>
       <button class="ink-tools" id="inkTools" aria-label="持仓管理">${inkIcon("tune")}</button></div>
-      <div class="barhead"><div>资产名称</div>${sortButton("share","占比<br>目标")}${sortButton("value","持有市值<br>单日收益")}${sortButton("pnl","持有收益<br>收益率")}</div></div>`;
+      <div class="barhead"><div>资产名称</div>${sortPair("share","target")}${sortPair("value","daily")}${sortPair("pnl","rate")}</div></div>`;
 
     /* 空账号：只给一张「开始使用」卡片，不要给一个空表格 + 一堆没意义的下钻。
        已有观望档案时仍保留持仓管理入口，便于查看持仓档案。 */
@@ -9233,9 +9246,11 @@
     }
     $("inkHoldEye").onclick = inkToggleAmount;
     if ($("inkTools")) $("inkTools").onclick = () => { S.directManage = true; openSettings("manage"); };
-    $("view").querySelectorAll("button[data-sort]").forEach(b => b.onclick = () => {
-      S.inkSort = { by:b.dataset.sort, k:b.dataset.sort === sm.by ? -sm.k : -1 };
+    $("view").querySelectorAll(".barhead button[data-sort]").forEach(b => b.onclick = (event) => {
+      const by = b.dataset.sort;
+      S.inkSort = { by, k: S.inkSort && by === sm.by ? -sm.k : -1 };
       render();
+      if (event.detail === 0) $("view").querySelector(`.barhead [data-sort="${by}"]`)?.focus({preventScroll:true});
     });
     if ($("hRef")) $("hRef").onclick = () => { if (!$("hRef").dataset.busy) refreshNav(); };
 
@@ -9293,6 +9308,7 @@
         "<b>买入成本</b>　确认金额加手续费，福利抵扣已含在内，不再加一次。实际支付为成本减福利抵扣。",
         "<b>基金分红</b>　红利再投增加份额，成本不变。现金分红单独记入已实现收益，按实际到账方式核对。",
         "<b>总资产</b>　非现金持仓市值加灵活储蓄。持仓列表的市值不含灵活储蓄，占比按总资产计算。",
+        "<b>持仓排序</b>　"+tip("hold"),
         "<b>持有与累计</b>　"+tip("cumonly"),
         "<b>最新收益</b>　按账本上最新的记账日显示，未必是今天。净值滞后、暂无记录和真实零收益要分开看。"
       ]),
@@ -15819,7 +15835,12 @@
     const pct = v => total > 0 ? inkPercent(v/total*100) : "—";
     const dot = c => `<i style="background:${c}"></i>`;
     const rows = kinds.filter(g=>g.value>0);
-    const focus = rows[0];
+    const focus = rows[0]; // 环心仍优先展示权益类，图例顺序不影响环心指标。
+    // 图例和明细的占比分母相同。用未舍入市值降序，同值沿用原顺序，仅本页把储蓄置底。
+    const byShare = (a, av, b, bv) =>
+      Number(a === "灵活储蓄") - Number(b === "灵活储蓄") || bv - av;
+    rows.sort((a,b) => byShare(a.name, a.value, b.name, b.value));
+    const detailKeys = keys.slice().sort((a,b) => byShare(a, map[a].mv, b, map[b].mv));
     const donut = `<div class="ink-dist"><div class="ink-donut"><div id="inkDonut"></div><span><b>${pct(focus.value)}</b>${focus.name}占比</span></div>
       <div class="ink-legend">${rows.map(g=>`<div data-weight="${total>0 ? g.value/total : g.value}">${dot(g.color)}${g.name}<b>${inkAmount(g.value,hide)}</b><span>${pct(g.value)}</span></div>`).join("")}</div></div>`;
     // 单日沿用收益日历的基数，累计沿用本页累计口径。先汇总分类，再用未舍入的金额计算。
@@ -15832,7 +15853,7 @@
     };
     return `<div class="ink-assets"><div class="ink-hline"><strong>资产分布</strong><button id="meCfg">查看配置 ${inkIcon("next")}</button></div>${donut}
       <div class="ink-columns"><span>资产类别</span><span>市值</span><span>占比</span><span>单日收益</span><span>累计收益</span></div>`+
-      keys.map(k=>{
+      detailKeys.map(k=>{
         const o = map[k];
         const go = k !== "其他";
         return `<button class="ink-columns measset-i${go?' go':''}" data-cat="${esc(k)}" ${go?'':'disabled'}>
@@ -21085,7 +21106,7 @@
     ["week","周收益复盘","周报 周收益 上周收益率 周收益率 一周看点 资金与风险 周内回撤 时间加权 深度复盘 AI深度复盘 复盘追问",
       "我的 → 周收益 → 查看分析。周一至周五查看上周，周末查看本周。点「看 AI 深度复盘」查看历史、配置效果、下跌缓冲、交易及费用，点「自由追问」继续问客服。",()=>servicePage("week"),"查看周收益复盘"],
     ["me","我的资产","我的页 隐藏金额 显示金额 金额隐藏 小眼睛 资产明细 查看分析 周收益",
-      "我的 → 总资产，点眼睛可隐藏或显示金额。下方有交易记录、收益日历、收益走势和清仓分析。周收益卡片出现时，点「查看分析」看详情。",()=>serviceTab("me"),"打开我的"],
+      "我的 → 总资产，点眼睛可隐藏或显示金额。下方有交易记录、收益日历、收益走势和清仓分析。资产分布的图例和明细都把灵活储蓄放在最后，其余按占比从高到低排列。周收益卡片出现时，点「查看分析」看详情。",()=>serviceTab("me"),"打开我的"],
     ["profile","个人资料","昵称 头像 更换头像 改名字",
       "我的 → 左上角头像或昵称，可修改个人资料。选择头像、填写昵称后再保存。",()=>openProfileSheet()],
     ["head","首页指数","顶部指数 自选顶部 指数卡片 顶部三块",
@@ -21098,8 +21119,8 @@
       "在「导入已有持仓」中选择「从表格导入」，再选当前持仓或历史流水，按对应模板导入 Excel 或 CSV。先核对预览，避免期初与历史流水重复。",()=>tableEditor("open")],
     ["security","股票与场内 ETF","股票记账 股票怎么记 记股票 股票买入 买入股票 场内ETF 场内基金 股票交易 证券记账 添加股票",
       "持仓 → ＋记账 → 股票与场内 ETF，登记首笔买入。已有证券的买卖、分红、送转拆并和报价更新从持仓详情进入。",()=>securityEditor(null)],
-    ["hold","持仓","持仓页 持仓详情 基金详情 筛选持仓 持仓排序 全部分类 持仓占比 交易明细 更新报价 历史净值 每日收益 净值曲线",
-      "持仓页可按分类筛选，点表头排序。点持仓查看详情、历史净值、交易记录和每日收益。持仓占比以含灵活储蓄的总资产为分母。",()=>serviceTab("holdings")],
+    ["hold","持仓","持仓页 持仓详情 基金详情 筛选持仓 持仓排序 占比排序 目标排序 市值排序 单日收益排序 持有收益排序 收益率排序 收益率降序 收益率升序 全部分类 持仓占比 交易明细 更新报价 历史净值 每日收益 净值曲线",
+      "首次打开或从其他页面返回持仓页时，默认按收益率从高到低排列。点表头的占比、目标、持有市值、单日收益、持有收益或收益率，首次降序，再点切换升降序。同页刷新、切换分类保留手选顺序。未设目标和待更新的数值排最后。选「美股」时，子类和组内基金分别排序。占比按含灵活储蓄的总资产计算。点单只持仓可查看详情、历史净值、交易记录和每日收益。",()=>serviceTab("holdings")],
     ["tx","交易流水","流水记录 交易记录 交易日历 修改流水 编辑流水 删除流水 改错 记错 流水筛选 高级筛选",
       "我的 → 交易记录，进入交易流水。可按交易日查看，用高级筛选叠加平台、标的和金额。点对应记录查看或编辑，改动前先核对日期和份额。",()=>{S.txFund="all";goTxPage();}],
     ["sip","定投计划","定投 每月定额 自动扣款",
@@ -21139,7 +21160,7 @@
     ["addWatch","添加自选","加自选 加入自选 新增自选 添加指数 添加到自选 自选添加 搜索行情",
       "行情页最新价右侧点「＋ 加自选」，显示「已自选」就已加入。也可在自选页点右上角放大镜，按名称或代码搜索添加。",()=>openWatchAdd()],
     ["quoteLinks","行情相关资产","成分股 成份股 关联基金 相关资产 指数成分 场内基金 场外基金 查看成分股",
-      "自选 → 点指数 → 走势图下方。「成分股」默认按已加载的涨跌幅从高到低排列，缺失项排最后。点表头可切换排序，也可按代码查找、点行看个股行情，返回可继续看原名单。可见行自动刷新，最新价比上次高闪红、低闪绿，数字颜色按当日涨跌幅显示。「关联基金」分场内和场外，点行看行情或净值。「相关资产」看本人持仓，点 ＋ 手动关联。恒生科技、恒生指数和恒生中国企业指数可先看本地名单，点「更新名单」核对公开表，点「刷新报价」单独查价。名单及报价以页面显示的来源和时间为准。",()=>serviceTab("watch"),"打开自选"],
+      "自选 → 点指数 → 走势图下方。左侧「相关资产」默认显示本人持仓，点 ＋ 手动关联。中间「成分股」默认按已加载的涨跌幅从高到低排列，缺失项排最后。点表头可切换排序，也可按代码查找、点行看个股行情，返回可继续看原名单。可见行自动刷新，最新价比上次高闪红、低闪绿，数字颜色按当日涨跌幅显示。右侧「关联基金」分场内和场外，点行看行情或净值。恒生科技、恒生指数和恒生中国企业指数可先看本地名单，点「更新名单」核对公开表，点「刷新报价」单独查价。名单及报价以页面显示的来源和时间为准。",()=>serviceTab("watch"),"打开自选"],
     ["multi","多股同列","多图同屏 多股同屏 同屏对比 同屏看 多图对比",
       "自选 → 多股同列。在同一屏幕比较多个标的的走势，可点进单只行情。",()=>{S.mMode="minute";S.mCache={};servicePage("multi");}],
     ["kline","K 线说明","K线 阳线 阴线 固定纵轴 放大走势 收盘价颜色 K线平移 K线滑动 K线游标 十字游标 十字线",

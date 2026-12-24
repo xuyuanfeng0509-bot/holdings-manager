@@ -2098,8 +2098,13 @@ button.ink-aux{padding-inline:12px 0}
 .ink-tools:before{content:"";position:absolute;left:0;height:15px;border-left:1px solid #dfe4eb}
 .ink-hlist .barhead{position:static;margin:0;background:#f7f8fb;align-items:center;padding:0 var(--inset);border-block:1px solid #eff2f6;border-radius:0;grid-template-columns:var(--barcols)}
 .ink-hlist .barhead>*{font-size:11px;line-height:1.24;color:var(--ink-muted);text-align:left}
-.ink-hlist .barhead button{padding:0;min-width:0;white-space:nowrap;display:flex;align-items:center;justify-content:flex-end;gap:2px;height:39px;text-align:right}
-.ink-hlist .barhead i{font-size:9px;color:#bbc4d2;font-style:normal}
+.ink-hlist .bar-sort-pair{display:flex;flex-direction:column;min-width:0}
+/* 上下两行各自占满列宽，箭头放在文字左侧，切换时右边线不动。 */
+.ink-hlist .barhead button{padding:0;min-width:0;white-space:nowrap;display:flex;align-items:center;justify-content:flex-end;gap:3px;min-height:24px;text-align:right;touch-action:manipulation}
+.ink-hlist .barhead button:active{background:var(--blue-soft)}
+.ink-hlist .barhead button:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+.ink-hlist .barhead i{font:normal 8px/1 Arial,sans-serif;color:var(--ink-muted)}
+.ink-hlist .barhead button.active{color:var(--blue-deep);font-weight:600}
 .ink-hlist .barhead .active i{color:var(--blue)}
 .ink-positions .barlist{margin:0;padding:0}
 .ink-positions .bar-row{min-height:57px;grid-template-columns:var(--barcols)}
@@ -2338,8 +2343,7 @@ button.ink-aux{padding-inline:12px 0}
  .ink-positions{--inset:9px}
  .ink-positions .bar-nm{font-size:11.5px}
  .ink-hlist .barhead>*{font-size:10px}
- .ink-hlist .barhead button{gap:1px}
- .ink-hlist .barhead i{font-size:8px}
+ .ink-hlist .barhead button{gap:2px}
  .ink-entry{gap:9px;padding-inline:12px}
  .ink-entry small,.ink-tiles small{font-size:11px}
  .ink-tiles button{padding:13px}
