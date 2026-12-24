@@ -2066,11 +2066,15 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .ink-eye{display:flex;align-items:center;justify-content:center;width:26px;height:26px}
 .ink-eye .ink-icon{width:18px}
 .ink-aux{font-size:11px;display:flex;align-items:center;margin-left:auto;white-space:nowrap}
+/* 右端与下方数字共用内容边线，保留收益分析按钮的点击宽度。 */
+button.ink-aux{padding-inline:12px 0}
 .ink-aux .ink-icon,.ink-hline .ink-icon{width:14px;height:14px}
 .ink-big{font:450 clamp(26px,8.45vw,35px)/1.2 var(--ink-number);letter-spacing:-.3px;margin:1px 0 0;overflow-wrap:anywhere}
 .ink-cost{font-size:11px;color:#c2ccd9;line-height:1.4}
 .ink-metrics{display:grid;grid-template-columns:var(--cols-3);gap:6px;margin-top:13px}
 .ink-metric{font-size:11.5px;display:block;min-width:0;padding-inline:0;overflow-wrap:anywhere;text-align:center;align-self:start}
+.ink-metrics>.ink-metric:first-child{text-align:left}
+.ink-metrics>.ink-metric:last-child{text-align:right}
 .ink-metric>span{color:#bfc9d7}
 .ink-metric>b{font:450 clamp(13px,4.4vw,18px)/1.18 var(--ink-number);display:block;margin-top:4px}
 .ink-metric>small{display:block;margin-top:1px;font:450 12px/14px var(--ink-number);font-variant-numeric:tabular-nums}
