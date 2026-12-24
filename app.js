@@ -167,8 +167,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.354";
-  const APP_BUILD = "2.10.354";
+  const APP_VER = "v2.10.365";
+  const APP_BUILD = "2.10.365";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -266,7 +266,6 @@
     pnlBy: "pnl",        // 收益明细显示口径：pnl 盈亏（默认）/ rate 收益率
     closedSort: "desc",  // 清仓分析按已实现收益排序：desc 降序（默认）/ asc 升序
     pnlPanel: 1,         // 收益明细横向分页：0 每日盈亏 / 1 日历明细（默认）/ 2 基金涨跌
-    editMode: false,
     page: null,          // 独立子页：'tx'
     txFilter: "all",
     txFund: "all",       // 交易流水的基金维度：all 全部 / fund 只有基金 / cash 只有灵活储蓄
@@ -278,7 +277,6 @@
     calSel: null,        // 选中的日期 YYYY-MM-DD
     divEvents: [],       // 待确认的分红事件
     pendingDivId: null,  // 正在确认的那条分红，写入成功后置 done
-    draft: {},
     busy: false
   };
 
@@ -1105,15 +1103,26 @@
   }
 
   /* 腾讯那一路（A股/ETF/场外基金/港股/美股） */
-  async function loadTxQuotes(list, out) {
+  async function loadTxQuotes(list, out, options={}) {
     const r = await fetch("https://qt.gtimg.cn/q=" + list.join(",") + "&_=" + Date.now(),
-                          { cache: "no-store" });
+                          { cache: "no-store",signal:options.signal });
+    if(options.watch && !r.ok)throw new Error("行情服务异常");
     const buf = await r.arrayBuffer();
     const body = new TextDecoder("gbk").decode(buf);
     const re = /v_([A-Za-z0-9._]+)="([^"]*)"/g;
     let m;
     while ((m = re.exec(body))) {
       const v = /^none_match/i.test(m[2]) ? null : parseQuote(m[1], m[2]);
+      if(v && options.directory) {
+        const cols=m[2].split("~"),fund=m[1].startsWith("jj");
+        if(!String(cols[fund?7:32]||"").trim()){v.pct=null;v.chg=null;}
+        if(!fund&&!String(cols[31]||"").trim())v.chg=null;
+        if(options.hkBackup) {
+          if(m[1]!=="hkHSTECH"||String(cols[2]||"").replace(/^hk/i,"").toUpperCase()!=="HSTECH")continue;
+          v.quotedAt=watchMarketTime(cols[30]);
+          if(!v.quotedAt)continue;
+        }
+      }
       out[m[1]] = v || { err: "没有这个行情" };
     }
   }
@@ -1121,45 +1130,55 @@
   /* 东财那一路：一次请求最多能带几十个 secid，跟腾讯一样是批量的 */
   /* 单只补漏：批量接口对个别 secid（上金所 118.AU9999 实测）会整条不回，
      这时单独问 stock/get —— 它一直都正常，只是慢一点 */
-  async function loadEmQuoteOne(q, out) {
+  async function loadEmQuoteOne(q, out, options={}) {
     const r = await fetch("https://push2.eastmoney.com/api/qt/stock/get?secid=" +
-      encodeURIComponent(q.slice(3)) + "&fields=f43,f58,f60,f170&_=" + Date.now(),
-      { cache: "no-store" });
+      encodeURIComponent(q.slice(3)) + "&fields=f43,f58,f60,f170"+(options.watch?",f57,f59,f124":"")+"&_=" + Date.now(),
+      { cache: "no-store",signal:options.signal });
+    if(options.watch && !r.ok)throw new Error("行情服务异常");
     const j = await r.json();
     const d = j && j.data;
     if (!d || d.f43 == null) return;
-    const v = parseEmQuote(q, { f1: 2, f2: d.f43, f3: d.f170,
-      f4: d.f60 != null ? (d.f43 - d.f60) : null, f14: d.f58, f152: 2 });
+    if(options.watch && (j.rc || String(d.f57||"").toUpperCase()!==q.slice(q.indexOf(".")+1).toUpperCase()))return;
+    const dp=options.watch&&d.f59!=null ? Number(d.f59) : 2;
+    if(!Number.isInteger(dp)||dp<0||dp>6)return;
+    const v = parseEmQuote(q, { f1: dp, f2: d.f43, f3: d.f170,
+      f4: Number(d.f60)>0 ? (d.f43 - d.f60) : null, f14: d.f58, f152: 2 });
+    if(v && options.watch)v.quotedAt=watchEpoch(d.f124);
     if (v) out[q] = v;
   }
 
   /* 批量接口挂了之后的冷却时间：这段时间里直接走单只，不再白试批量 */
   let emBatchDownUntil = 0;
 
-  async function loadEmQuotes(list, out) {
+  async function loadEmQuotes(list, out, options={}) {
     const ids = list.map((q) => q.slice(3));
     const url = "https://push2.eastmoney.com/api/qt/ulist.np/get?secids=" +
-      encodeURIComponent(ids.join(",")) + "&fields=f1,f2,f3,f4,f12,f13,f14,f152&_=" + Date.now();
+      encodeURIComponent(ids.join(",")) + "&fields=f1,f2,f3,f4,f12,f13,f14,f152"+(options.batchOnly?",f124":"")+"&_=" + Date.now();
     let batchErr = null;
     /* 批量失败**不能把整条链路带走**：以前这里一抛，下面的单只补漏就永远跑不到，
        结果只有腾讯那路能拿到的（ETF / 沪深指数）出数，中证 / 港股 / 上金所全是「—」 */
-    if (Date.now() >= emBatchDownUntil) {
+    if (options.batchOnly || Date.now() >= emBatchDownUntil) {
       try {
-        const r = await fetch(url, { cache: "no-store" });
+        const r = await fetch(url, { cache: "no-store",signal:options.signal });
+        if(options.batchOnly && !r.ok)throw new Error("行情服务异常");
         const j = await r.json();
+        if(options.batchOnly && j?.rc)throw new Error("报价异常");
         const d = j && j.data && j.data.diff;
         const arr = Array.isArray(d) ? d : (d ? Object.keys(d).map((k) => d[k]) : []);
         arr.forEach((it) => {
           if (!it) return;
           const q = "em:" + it.f13 + "." + it.f12;
           const v = parseEmQuote(q, it);
+          if(v && options.batchOnly)v.quotedAt=watchEpoch(it.f124);
           if (v) out[q] = v;
         });
       } catch (e) {
+        if(options.batchOnly)throw e;
         batchErr = e;
         emBatchDownUntil = Date.now() + 300000;    // 五分钟内直接走单只，别去白试
       }
     }
+    if(options.batchOnly)return;
     /* 批量里没拿到（或整批挂了）的，逐个补一次 */
     const miss = list.filter((q) => !out[q]);
     if (miss.length) {
@@ -1450,7 +1469,7 @@
     let html = '<div class="card hidx-card"><div class="hidx">';
     headIdxItems().forEach((it) => {
       const q = it.q;
-      const d = S.wq[q];
+      const d = watchView(q);
       const ok = !!(d && !d.err);
       const pct = ok && d.pct != null ? d.pct : null;
       const col = watchTone(pct);
@@ -1463,7 +1482,7 @@
         '<div class="hc" style="color:' + col + '">' +
         '<span>' + chg + '</span>' +
         '<span>' + (pct == null ? "" : (pct > 0 ? "+" : "") + pct.toFixed(2) + "%") + '</span>' +
-        '</div></div>';
+        '</div>'+watchNoteHtml(d)+'</div>';
     });
     html += "</div></div>";
     return html;
@@ -1638,17 +1657,264 @@
     if (changed) { try { await saveWatch(list); } catch (e) {} }
   }
 
-  /* 拉一遍自选行情：60 秒内的不重复拉；拉完如果还停在持仓页就重绘一次 */
-  let watchBusy = false;
-  /* 只把数字换掉，不重建整棵 DOM —— 每秒整页重绘会把滚动位置和正在做的事打断 */
-  function hhmmss() {
-    const d = new Date();
-    const p = (n) => ("0" + n).slice(-2);
-    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  /* 自选报价与记账、客服隔离。备用只接受同一市场同一代码，保留源时间。 */
+  const WATCH_ALTS = new Set(["em:124.HSTECH","em:2.H30269","em:118.AU9999"]);
+  const WATCH_MAX_AGE = 7 * 86400000;
+  function watchEpoch(seconds) {
+    if(seconds==null||seconds==="")return 0;
+    const t=Number(seconds)*1000;
+    return t>946684800000 && t<=Date.now()+120000 ? t : NaN;
   }
-  /* 表头里那枚「● 时:分:秒」—— 绿点呼吸 = 正在每秒刷新 */
-  function liveHtml() {
-    return '<i class="wdot"></i>' + hhmmss();
+  function watchMarketTime(stamp) {
+    const m=/^(\d{4})[-\/]?(\d\d)[-\/]?(\d\d)[ T]?(\d\d):?(\d\d)(?::?(\d\d))?$/.exec(String(stamp||"").trim());
+    if(!m)return 0;
+    const iso=m[1]+"-"+m[2]+"-"+m[3]+"T"+m[4]+":"+m[5]+":"+(m[6]||"00");
+    const t=Date.parse(iso+"+08:00");
+    return Number.isFinite(t)&&new Date(t+28800000).toISOString().slice(0,19)===iso?watchEpoch(t/1000):0;
+  }
+  function watchValid(v) {
+    return !!v&&!v.err&&Number.isFinite(v.price)&&v.price>0&&Number.isInteger(v.dp)&&v.dp>=0&&v.dp<=6&&
+      (v.pct==null||Number.isFinite(v.pct))&&(v.chg==null||Number.isFinite(v.chg));
+  }
+  async function watchRequest(job,limit=5000) {
+    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),limit);
+    try {
+      const result=await job(ctrl.signal);
+      if(ctrl.signal.aborted)throw new Error("请求超时");
+      return result;
+    } finally {clearTimeout(timer);}
+  }
+  async function watchBackup(q,signal) {
+    if(!WATCH_ALTS.has(q))return null;
+    if(q==="em:124.HSTECH") {
+      const out={};
+      await loadTxQuotes(["hkHSTECH"],out,{signal,watch:true,directory:true,hkBackup:true});
+      const v=out.hkHSTECH;
+      return watchValid(v)&&v.quotedAt?{...v,via:"腾讯"}:null;
+    }
+    // 独立主机、分钟级，不调用图表的 JSONP 重试或共享图表冷却。
+    const id=q.slice(3);
+    const url="https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid="+encodeURIComponent(id)+
+      "&ut=fa5fd1943c7b386f172d6893dbfba10b&fields1=f1,f2,f3,f4,f5,f6,f7,f8"+
+      "&fields2=f51,f52,f53,f54,f55,f56,f57,f58&iscr=0&ndays=1&_="+Date.now();
+    const r=await fetch(url,{cache:"no-store",signal});
+    if(!r.ok)throw new Error("分时服务异常");
+    const j=await r.json(),d=j?.data;
+    if(j?.rc||!d||d.market+"."+d.code!==id||!Array.isArray(d.trends))return null;
+    const pre=Number(d.preClose),dp=Number(d.decimal??2);
+    for(let i=d.trends.length-1;i>=0;i--) {
+      const row=String(d.trends[i]).split(","),price=Number(row[2]);
+      if(!Number.isFinite(price)||price<=0)continue;
+      const quotedAt=watchMarketTime(row[0]);
+      if(!quotedAt)return null;
+      const chg=Number.isFinite(pre)&&pre>0?price-pre:null;
+      return {name:d.name,price,dp,quotedAt,chg,pct:chg==null?null:chg/pre*100,via:"分时"};
+    }
+    return null;
+  }
+  // 同一路缺失的标的单独退避。另一条正常的报价通道不等待超时，也不替它重置失败次数。
+  function watchDelay(fails) {
+    return [5000,15000,30000,60000][Math.min(fails-1,3)];
+  }
+  function watchFailure(e) {
+    if(e?.name==="AbortError"||e?.message==="请求超时")return "请求超时";
+    if(e instanceof TypeError)return "连接异常";
+    return e?"服务异常":"暂无报价";
+  }
+  function watchNewer(v,old) {
+    if(!watchValid(v)||Number.isNaN(v.quotedAt))return false;
+    if(v.quotedAt&&Date.now()-v.quotedAt>WATCH_MAX_AGE)return false;
+    // 主源没有行情时间时，不能让更早的分时或午休停更的港股覆盖刚收到的报价。
+    if(v.quotedAt&&old) {
+      const last=old.quotedAt||(v.via?old.at:0);
+      if(v.quotedAt<last)return false;
+    }
+    return true;
+  }
+  // 只在本机保留最近一次有效报价。按账号和完整市场代码隔离，不进入云端偏好或交易数据。
+  let watchBook=null;
+  function watchState() {
+    const uid=accountKey();
+    if(watchBook?.uid===uid)return watchBook;
+    if(watchBook){S.wq={};S.qPrev={};}
+    const book=watchBook={uid,key:archKey("fund.watchPrices.v1"),rows:new Map(),busy:new Set(),lastWrite:0,dirty:false,updated:0};
+    if(uid)try {
+      const saved=JSON.parse(localStorage.getItem(book.key)||"[]");
+      if(Array.isArray(saved))for(const [q,v] of saved) {
+        if(typeof q==="string"&&watchValid(v)&&Number.isFinite(v.at)&&v.at<=Date.now()&&Date.now()-v.at<=WATCH_MAX_AGE&&
+           (!v.quotedAt||Number.isFinite(v.quotedAt)&&v.quotedAt<=Date.now()+120000&&Date.now()-v.quotedAt<=WATCH_MAX_AGE))
+          book.rows.set(q,{last:v});
+      }
+    } catch(e){}
+    return book;
+  }
+  function saveWatchPrices(force=false) {
+    const b=watchBook,now=Date.now();
+    if(!b?.uid||b.uid!==accountKey()||!b.dirty||(!force&&now-b.lastWrite<15000))return;
+    const keys=new Set(watchList().map(x=>hkLiveQ(x.q)).concat(headIdx().map(hkLiveQ)));
+    const data=[];
+    for(const key of keys) {
+      const v=b.rows.get(key)?.last;
+      if(!v||now-(v.quotedAt||v.at)>WATCH_MAX_AGE)continue;
+      const {at,quotedAt,price,dp,pct,chg,via}=v;
+      data.push([key,{at,quotedAt,price,dp,pct,chg,via}]);
+    }
+    b.lastWrite=now;b.flush=false;
+    try {localStorage.setItem(b.key,JSON.stringify(data));b.dirty=false;}catch(e){}
+  }
+  window.addEventListener("pagehide",()=>saveWatchPrices(true));
+  function watchView(q) {
+    const row=watchState().rows.get(hkLiveQ(q)),v=S.wq[q];
+    if(watchValid(v)&&(!v.at||Date.now()-v.at<=WATCH_MAX_AGE))return v;
+    const last=row?.last;
+    if(last&&Date.now()-(last.quotedAt||last.at)<=WATCH_MAX_AGE)
+      return {...last,cached:!row.backupOK||Date.now()>row.altDue,issue:row.issue};
+    return {err:row?.issue||v?.err||"加载中",issue:row?.issue};
+  }
+  function watchActive(b) {
+    return b===watchBook&&b.uid===accountKey()&&!document.hidden&&!S.detailCode&&!S.wedit&&
+      ((!S.page&&S.tab==="watch")||S.page==="multi")&&!$("sheetMask")?.classList.contains("on");
+  }
+  function paintWatchBook(b) {
+    if(!watchActive(b))return;
+    if(S.page==="multi")paintMultiPrices();
+    else paintQuotes();
+  }
+  function acceptWatchPrice(b,item,v,single) {
+    const {rec,aliases}=item;
+    const now=Date.now();
+    const flush=!rec.last||rec.last.via!==v.via;
+    rec.last={...v,at:now};b.updated=now;b.dirty=true;
+    if(v.via) {
+      rec.backupOK=true;
+      rec.altDue=now+(v.via==="分时"?60000:15000);
+    } else {
+      rec.fails=0;rec.issue="";rec.backupOK=false;rec.altDue=0;rec.altTicket=null;
+      rec.next=single?now+5000:0;
+      for(const q of aliases)S.wq[q]=rec.last;
+    }
+    if(flush)b.flush=true;
+  }
+  async function pollWatchBackup(b,item) {
+    const {rec,key}=item;
+    if(!WATCH_ALTS.has(key)||rec.altDue>Date.now()||rec.altTicket||!watchActive(b))return;
+    const ticket=rec.altTicket={};
+    rec.backupOK=false;
+    rec.altDue=Date.now()+60000;
+    try {
+      const v=await watchRequest(signal=>watchBackup(key,signal));
+      if(rec.altTicket===ticket&&rec.issue&&watchActive(b)&&watchNewer(v,rec.last))acceptWatchPrice(b,item,v,false);
+    } catch(e) { /* 保留上次取到的时间，下一轮主源会独立探测恢复。 */ }
+    finally {
+      if(rec.altTicket===ticket) {
+        rec.altTicket=null;
+        paintWatchBook(b);
+      }
+    }
+  }
+  async function missWatchPrice(b,item,error) {
+    const {rec,aliases}=item;
+    rec.issue=watchFailure(error);
+    rec.fails=(rec.fails||0)+1;rec.next=Date.now()+watchDelay(rec.fails);
+    for(const q of aliases)S.wq[q]={err:rec.issue};
+    await pollWatchBackup(b,item);
+  }
+  async function pollWatchSource(b,source,items) {
+    if(!items.length||b.busy.has(source))return;
+    b.busy.add(source);
+    const ids=items.map(it=>it.key),values={},em=source==="em";
+    try {
+      let failure;
+      try {
+        await watchRequest(signal=>em?loadEmQuotes(ids,values,{signal,batchOnly:true}):
+          loadTxQuotes(ids,values,{signal,watch:true,directory:true}));
+      } catch(e) {failure=e;}
+      if(!watchActive(b))return;
+      const misses=[];
+      for(const it of items) {
+        const v=values[it.key];
+        if(watchNewer(v,it.rec.last))acceptWatchPrice(b,it,v,false);
+        else misses.push(it);
+      }
+      if(misses.length<items.length)paintWatchBook(b);
+      // 批量回包缺项时限量补漏。整批失败时先只试一只，单只接口也不可用就冷却一分钟。
+      const supplement=em&&!(b.oneRetry>Date.now());
+      const cap=failure&&!b.oneWorks?1:3;
+      let successes=0;
+      misses.sort((a,b)=>(a.rec.tried||0)-(b.rec.tried||0));
+      await Promise.all(misses.map(async(it,i)=>{
+        const rec=it.rec;
+        let reason=failure;
+        if(supplement&&i<cap) {
+          rec.tried=Date.now();
+          const one={};
+          try {await watchRequest(signal=>loadEmQuoteOne(it.key,one,{signal,watch:true}));}
+          catch(e){reason=e;}
+          if(!watchActive(b))return;
+          if(watchNewer(one[it.key],rec.last)) {
+            successes++;
+            acceptWatchPrice(b,it,one[it.key],true);
+            paintWatchBook(b);return;
+          }
+        }
+        await missWatchPrice(b,it,reason);
+      }));
+      if(supplement&&misses.length&&watchActive(b)) {
+        b.oneWorks=successes>0;
+        if(failure&&!successes)b.oneRetry=Date.now()+60000;
+      }
+      if(misses.length)paintWatchBook(b);
+    } finally {
+      b.busy.delete(source);
+      if(b===watchBook)saveWatchPrices(b.flush);
+    }
+  }
+  /* 只把数字换掉，不重建整棵 DOM —— 每秒整页重绘会把滚动位置和正在做的事打断 */
+  function watchNote(v) {
+    if(v.err)return v.issue||"";
+    if(!v.via&&!v.cached)return "";
+    const iso=new Date((v.quotedAt||v.at)+28800000).toISOString();
+    const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+    const time=(iso.slice(0,10)===today?"":iso.slice(5,10)+" ")+iso.slice(11,16);
+    return (v.cached?"缓存":v.via==="腾讯"?"备用腾讯":"备用分时")+" "+time;
+  }
+  function watchNoteHtml(v) {
+    return '<small class="wq-note">'+esc(watchNote(v))+'</small>';
+  }
+  function updateWatchNote(el,v,key) {
+    const note=el.querySelector(".wq-note"),text=watchNote(v);
+    if(note&&note.textContent!==text)note.textContent=text;
+    if(!key)return;
+    const source=v.err||v.cached?"":v.via||"主";
+    if(!source||el.dataset.feed!==source)delete S.qPrev[key];
+    el.dataset.feed=source;
+    if(source)tickOf(el,key,v.price);
+  }
+  function paintWatchStatus() {
+    const msg=$("wMsg"),up=$("wUpd"),b=watchState();
+    const rows=new Set(watchList().map(x=>x.q).concat(headIdx()).map(hkLiveQ));
+    const errors=new Set();
+    let backups=0,cached=0,empty=0;
+    for(const q of rows) {
+      const row=b.rows.get(q);
+      if(!row?.issue)continue;
+      errors.add((q.startsWith("em:")?"东财":"腾讯")+row.issue);
+      if(!row.last||Date.now()-(row.last.quotedAt||row.last.at)>WATCH_MAX_AGE)empty++;
+      else if(row.backupOK&&row.altDue>=Date.now())backups++;
+      else cached++;
+    }
+    const summary=[backups&&backups+" 项备用",cached&&cached+" 项缓存",empty&&empty+" 项暂无数据"].filter(Boolean);
+    if(msg) {
+      const text=errors.size?[...errors,...summary,"自动重试中"].join(" · "):"";
+      if(msg.textContent!==text)msg.textContent=text;
+      msg.hidden=!text||S.wedit;
+    }
+    if(up) {
+      const time=b.updated?new Date(b.updated).toTimeString().slice(0,8):"待更新";
+      up.classList.toggle("delayed",!!errors.size||!b.updated);
+      up.innerHTML='<i class="wdot"></i>'+time;
+      up.title="最近成功获取报价的时间，备用和缓存见各行标注";
+    }
   }
   /* 这一跳比上一跳高就亮红、低就亮绿，亮 0.6 秒再用 0.3 秒淡掉（见 css 的 tickUp）。
      两件事要说清：
@@ -1678,11 +1944,11 @@
 
   function paintQuotes() {
     document.querySelectorAll(".hcard[data-q]").forEach((el) => {
-      const d = S.wq[el.dataset.q];
+      const d = watchView(el.dataset.q);
       const ok = !!(d && !d.err);
       const pct = ok && d.pct != null ? d.pct : null;
       const col = watchTone(pct);
-      if (ok) tickOf(el, "h:" + el.dataset.q, Number(d.price));
+      updateWatchNote(el,d,"h:"+el.dataset.q);
       el.classList.remove("up", "down");
       if (pct != null && Math.abs(pct) > 0.00005) el.classList.add(pct > 0 ? "up" : "down");
       const hv = el.querySelector(".hv");
@@ -1697,11 +1963,11 @@
       }
     });
     document.querySelectorAll(".wt-row[data-k]").forEach((row) => {
-      const d = S.wq[row.dataset.k];
+      const d = watchView(row.dataset.k);
       const ok = !!(d && !d.err);
       const pct = ok && d.pct != null ? d.pct : null;
       const col = watchTone(pct);
-      if (ok) tickOf(row, "r:" + row.dataset.k, Number(d.price));
+      updateWatchNote(row,d,"r:"+row.dataset.k);
       const px = row.querySelector(".wt-px"), pc = row.querySelector(".wt-pct"), ch = row.querySelector(".wt-chg");
       if (px) { px.textContent = ok ? Number(d.price).toFixed(d.dp) : "\u2014"; px.style.color = col; }
       if (pc) {
@@ -1714,12 +1980,11 @@
         ch.style.color = col;
       }
     });
-    const up = $("wUpd");
-    if (up) { up.innerHTML = liveHtml(); up.title = "每秒自动刷新"; }
+    paintWatchStatus();
   }
 
   /* 自动刷新：只在「自选页 + 前台 + 没开弹层 + 没在编辑」时跑，别的时候一个请求都不发 */
-  let wTick = null, wFail = 0;
+  let wTick = null;
   function startWatchTicker() {
     if (wTick) return;
     wTick = setInterval(() => {
@@ -1728,42 +1993,38 @@
       if (S.wedit) return;
       const mask = $("sheetMask");
       if (mask && mask.classList.contains("on")) return;
-      /* 连续失败 3 次以上：降到 5 秒一次，网络通了自动回到 1 秒 */
-      if (wFail >= 3 && Math.floor(Date.now() / 1000) % 5 !== 0) return;
-      refreshWatch(true, true);
+      refreshWatch(true);
     }, 1000);
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) return;
-    if (S.tab === "watch" && !S.page && !S.detailCode) { try { refreshWatch(true, true); } catch (e) {} }
+    if (document.hidden) {saveWatchPrices(true);return;}
+    if (S.tab === "watch" && !S.page && !S.detailCode)refreshWatch(true);
   });
 
-  async function refreshWatch(force, light) {
-    /* 自选列表 + 顶部三块指数一起拉，避免两套请求逻辑 */
-    const qs = watchList().map((x) => x.q).concat(headIdx());
-    const uniq = qs.filter((q, i) => qs.indexOf(q) === i);
-    if (!uniq.length || watchBusy) return;
-    const now = Date.now();
-    const stale = uniq.filter((q) => force || !S.wq[q] || now - (S.wq[q].at || 0) > 60000);
-    if (!stale.length) return;
-    watchBusy = true;
-    try {
-      const map = await loadQuotes(stale);
-      stale.forEach((q) => {
-        const v = map[q];
-        S.wq[q] = (v && !v.err)
-          ? Object.assign({ at: Date.now() }, v)
-          : { at: Date.now(), err: (v && v.err) || "取不到" };
-      });
-      wFail = 0;
-    } catch (e) {
-      wFail++;                       // 连续失败就降频，别一秒一次猛打
-      stale.forEach((q) => { if (!S.wq[q]) S.wq[q] = { at: Date.now(), err: "取不到" }; });
+  async function refreshWatch(force=false) {
+    const b=watchState(),now=Date.now(),pending=new Map(),backups=new Map();
+    if(!watchActive(b))return;
+    const codes=watchList().map(x=>x.q);
+    if(!S.page)codes.push(...headIdx());
+    for(const q of new Set(codes)) {
+      const key=hkLiveQ(q);
+      if(!b.rows.has(key))b.rows.set(key,{});
+      const rec=b.rows.get(key);
+      if(rec.next>now) {
+        if(rec.issue&&rec.altDue&&rec.altDue<=now&&!rec.altTicket)backups.set(key,{key,rec});
+        continue;
+      }
+      const value=S.wq[q];
+      if(!rec.last&&watchValid(value)&&value.at&&now-value.at<=WATCH_MAX_AGE)rec.last=value;
+      if(!force&&watchValid(value)&&now-value.at<60000)continue;
+      if(!pending.has(key))pending.set(key,{key,rec,aliases:[]});
+      pending.get(key).aliases.push(q);
     }
-    watchBusy = false;
-    if (S.tab === "watch" && !S.page) {
-      try { light ? paintQuotes() : render(); } catch (e) {}
-    }
+    const groups={tx:[],em:[]};
+    for(const it of pending.values())groups[it.key.startsWith("em:")?"em":"tx"].push(it);
+    await Promise.all([pollWatchSource(b,"tx",groups.tx),pollWatchSource(b,"em",groups.em),
+      ...Array.from(backups.values(),item=>pollWatchBackup(b,item))]);
+    if(b===watchBook&&backups.size)saveWatchPrices(b.flush);
   }
 
   /* 自选列表的拖动排序：只有按住左侧 \u22ee\u22ee 才能拖（整行可拖会跟滚动打架）。
@@ -1928,7 +2189,11 @@
     const prior = days.length > 5 ? days[days.length - 6][1] : null;
     const firstRef = prior ? prior[prior.length - 1].p
       : ((t.source === "tencent" || days.length === 1) ? Number(t.preClose) : null);
-    for (const [day, rows] of days.slice(-5)) {
+    // 五分钟 K 在这里用裸 secid，分时和腾讯用完整代码。先按日识别，再算均价与前收。
+    const sessionCode = /^(?:100|116|124)\./.test(q) ? "em:" + q : q;
+    for (const [day, raw] of days.slice(-5)) {
+      const half = hkHalfSession(sessionCode, raw, day);
+      const rows = half && half.count < raw.length ? raw.slice(0, half.count) : raw;
       /* 只用当天的点。指数成交额与点位不一定同单位，缺均价时用采样价加权，
          全天没有量才用等权。不能把前一天的累计量或金额带过来。 */
       const prices = rows.map(p => p.p);
@@ -1937,8 +2202,15 @@
       const weighted = rows.some(p => p.v > 0);
       const label = supplied ? "均价" : weighted ? "均价（量加权估算）" : "均价（等权）";
       const preClose = pts.length ? pts[pts.length - 1].p : firstRef;
-      sessions.push({ day, start: pts.length, count: rows.length, label,
-                      preClose: preClose > 0 && isFinite(preClose) ? preClose : null });
+      const session = { day, start: pts.length, count: rows.length, label,
+                        preClose: preClose > 0 && isFinite(preClose) ? preClose : null };
+      if (half) {
+        // 12:00 起按实收点数铺满，竞价尾笔仍占自己的位置。盘中只预留至午间的未到时段。
+        const remaining = Math.max(0, 720 - half.tail);
+        const step = remaining && rows.length > 1 && minOf(rows[1].t) - minOf(rows[0].t) === 5 ? 5 : 1;
+        session.hkSlots = rows.length + Math.ceil(remaining / step);
+      }
+      sessions.push(session);
       let sum = 0, weight = 0;
       for (const p of rows) {
         const w = weighted ? p.v : 1;
@@ -2604,10 +2876,71 @@
   const fmtDur = (m) => (m <= 0 ? "刚开盘"
     : m < 60 ? (m + " 分钟")
     : (Math.floor(m / 60) + " 小时" + (m % 60 ? " " + (m % 60) + " 分" : "")));
+  // 港交所证券市场半日市按行情所属的香港日期判断。不能把午休、断流或手机日期当证据。
+  function hkHalfDay(day) {
+    if(!/^\d{4}-\d\d-\d\d$/.test(day))return false;
+    const date=new Date(day+"T04:00:00Z");
+    if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==day||
+       date.getUTCDay()===0||date.getUTCDay()===6)return false;
+    const md=day.slice(5);
+    if(md==="12-24"||md==="12-31")return true;
+    if(md<"01-20"||md>"02-19")return false;
+    // 港交所 CT/191/26 明确列出 2027-02-05。部分设备的农历在这一年会差一天。
+    const eve={2024:"02-09",2025:"01-28",2026:"02-16",2027:"02-05"}[day.slice(0,4)];
+    if(eve)return md===eve;
+    try {
+      const cal=new Intl.DateTimeFormat("en-US-u-ca-chinese",{timeZone:"Asia/Hong_Kong",month:"numeric",day:"numeric"});
+      if(cal.resolvedOptions().calendar!=="chinese")return false;
+      const tomorrow=cal.formatToParts(new Date(date.getTime()+86400000));
+      return ["month","day"].every(k=>Number(tomorrow.find(x=>x.type===k)?.value)===1);
+    } catch(e) {return false;}
+  }
+  // 只对已确认的港股半日市检查午后占位。两路行情在这里都已换算成分钟增量。
+  function hkHalfSession(q,pts,tradeDate) {
+    if(!pts?.length||!/^(?:hk\w+|em:(?:116\.\d{5}|100\.(?:HSI|HSCEI|HSTECH)|124\.HSTECH))$/i.test(q))return null;
+    let count=pts.length;
+    const last=pts[count-1],day=String(last.ts||"").slice(0,10);
+    const date=/^\d{4}-\d\d-\d\d$/.test(day)?day:String(tradeDate||"");
+    if(!hkHalfDay(date))return null;
+    let tail=minOf(last.t);
+    if(tail==null)return null;
+    if(tail>720+SESS_GRACE.hk) {
+      // 同日、按时间递增，且整段沿用午间末价、没有新增成交，才允许裁掉。
+      // 午后有任意变价、成交、跨日或缺少午间锚点，保留整段供原时间轴显示。
+      if(!(last.p>0)||pts.some(x=>/^\d{4}-\d\d-\d\d/.test(x.ts)&&x.ts.slice(0,10)!==date))return null;
+      while(count>1&&tail>720) {
+        const pt=pts[count-1],prev=pts[count-2],m=minOf(prev.t);
+        if(m==null||m>=tail)return null;
+        if(Number(pt.v||0)!==0||pt.p!==prev.p)break;
+        // 保留有独立时间戳的稀疏竞价尾笔。密集补齐到午后的同价空分钟则一起去掉。
+        if(tail<=720+SESS_GRACE.hk&&tail-m>1)break;
+        count--;tail=m;
+      }
+      if(count<2||tail<719||tail>720+SESS_GRACE.hk)return null;
+    }
+    return {date,tail,count};
+  }
+  async function loadDisplayTrend(q) {
+    const t=await loadTrend(q);
+    const half=hkHalfSession(q,t?.pts,t?.date);
+    // 主图、头部、游标和同列使用同一末笔。保留原始数组，五日和 K 线不经过此入口。
+    return half&&half.count<t.pts.length?{...t,pts:t.pts.slice(0,half.count)}:t;
+  }
   /* 返回 { labels: 每格时间文字, at(分钟) → 第几格 | null } */
-  function trendSlots(q, pts) {
+  function trendSlots(q, pts, tradeDate) {
     const code = String(q || "");
     const em = /^em:(\d+)\.([A-Za-z0-9]+)$/i.exec(code);
+    // 只为半日市另建时间轴。正常日的代码识别、午休、16:00 及竞价容差保持原样。
+    const half=hkHalfSession(code,pts,tradeDate);
+    if(half) {
+      const {date,tail}=half;
+      // 连续交易至 12:00。竞价只画实际收到的分钟，保留每笔对应的价、均价、量与游标。
+      const end=Math.max(720,tail);
+      const max=end-570,mid=75;
+      const labels=Array.from({length:max+1},(_,i)=>hhmmOf(570+i));
+      return {hkHalf:date,max,labels,marks:[0,mid,max],marksText:[labels[0],labels[mid],labels[max]],tShift:0,
+        at:m=>m>=570&&m<=end?m-570:null};
+    }
     let key = "";
     if (/^(sh|sz|bj)\d{6}$/i.test(code)) key = "cn";
     else if (/^hk/i.test(code)) key = "hk";
@@ -3129,7 +3462,7 @@
           return vdir < 0 ? C_DOWN : C_UP;
         });
 
-    const sess = (isK || isFive) ? null : trendSlots(S.qCode, t.pts);
+    const sess = (isK || isFive) ? null : trendSlots(S.qCode, t.pts, t.date);
     let slotPt = null;          // 槽位 → 数据点下标（滑到空格子时没有点可取）
     let fiveIndex = null;       // 五日横坐标（交易日 + 日内位置）映射到真实采样点
     let xs, vols, volCol, ys, avgYs, lo, hi, col, fiveColors;
@@ -3175,7 +3508,7 @@
       sessions.forEach(({ start, count }, k) => {
         const last = t.pts[start + count - 1];
         const goldClosed = /^em:118\./i.test(q) && last.t === "15:30";
-        const slots = k === sessions.length - 1 && !goldClosed ? maxCount : count;
+        const slots = k === sessions.length - 1 && !goldClosed ? (sessions[k].hkSlots || maxCount) : count;
         scales.push({ base: xs.length, count, slots });
         for (let j = 0; j < count; j++) {
           const i = start + j, p = t.pts[i];
@@ -3323,14 +3656,22 @@
       else {
         const fTs = String(t.pts[0].ts || "");
         const lTs = String(t.pts[t.pts.length - 1].ts || "");
-        sd = lTs.slice(0, 10);
-        const td0 = today();
+        const hkNow=sess?.hkHalf?new Date(Date.now()+8*3600000).toISOString():"";
+        sd = sess?.hkHalf || lTs.slice(0, 10);
+        const td0 = hkNow?hkNow.slice(0,10):today();
         if (sd === td0) {
-          const mi = minOf(lTs.slice(11, 16));
-          const idx = (sess && sess.at) ? sess.at(mi) : null;
-          const done = !!(sess && idx != null && idx >= sess.max - 2);
-          lab = done ? "已收盘" : "盘中";
-          cl = done ? "closed" : "live";
+          if(hkNow) {
+            const now=minOf(hkNow.slice(11,16));
+            // 末笔可能只到 12:00，并不代表 11:58 已收市。竞价于 12:08–12:10 随机结束。
+            lab=now>=730?"已收盘":now>=720?"收市竞价":"盘中";
+            cl=now>=730?"closed":"live";
+          } else {
+            const mi = minOf(lTs.slice(11, 16));
+            const idx = (sess && sess.at) ? sess.at(mi) : null;
+            const done = !!(sess && idx != null && idx >= sess.max - 2);
+            lab = done ? "已收盘" : "盘中";
+            cl = done ? "closed" : "live";
+          }
         } else {
           const wd = new Date(td0 + "T00:00:00").getDay();
           const openT = minOf(fTs.slice(11, 16));
@@ -3944,6 +4285,704 @@
     else showRead(lastLive);
   }
 
+  /* 行情入口共用市场代码。指数和同名个股保留区别，尤其 100.NDX 不是纳指100。 */
+  const QUOTE_ALIASES = {
+    "em:100.SPX":"us.INX","em:100.NDX100":"us.NDX","em:100.DJIA":"us.DJI",
+    "em:100.HSI":"hkHSI","em:100.HSCEI":"hkHSCEI","em:124.HSTECH":"hkHSTECH"
+  };
+  function quoteIdentity(code) {
+    const q=String(code||"");
+    if (QUOTE_ALIASES[q]) return QUOTE_ALIASES[q];
+    const cn=/^em:([01])\.(\d{6})$/.exec(q);
+    if (cn) return (cn[1]==="1"?"sh":"sz")+cn[2];
+    if (/^em:116\.\d{5}$/.test(q)) return "hk"+q.slice(7);
+    if (/^em:10[567]\.[A-Z]+(?:\.[AB])?$/.test(q)) return "us"+q.slice(7);
+    return q;
+  }
+  const inWatch = q => watchList().some(x=>quoteIdentity(x.q)===quoteIdentity(q));
+  let watchPending=false;
+  function paintQuoteWatch() {
+    const button=$("qWatch");
+    if(!button)return;
+    const joined=inWatch(S.qCode);
+    button.classList.toggle("joined",joined);
+    button.disabled=joined || watchPending;
+    button.textContent=watchPending?"保存中":joined?"✓ 已自选":"＋ 加自选";
+    button.setAttribute("aria-label",joined?"已加入自选":"加入自选");
+  }
+  async function addFromQuote(q,name) {
+    if(watchPending || q!==S.qCode || S.page!=="quote" || inWatch(q))return;
+    const prev=S.prefs.watch, next=watchList().concat([{q,label:name===q?headIdxName(q):name}]);
+    watchPending=true;
+    try {
+      const saving=saveWatch(next);
+      paintQuoteWatch();
+      await saving;
+      flash("已加入自选");
+    } catch(e) {
+      // savePrefs 先更新本地，失败时仅撤销本次写入的自选，不覆盖随后修改的其他设置。
+      if(S.prefs.watch===next) S.prefs=Object.assign({},S.prefs,{watch:prev});
+      flash("未能保存自选，请稍后再试");
+    } finally { watchPending=false;paintQuoteWatch(); }
+  }
+
+  /* 仅保存公开证券代码，不保存价格。数据日期和报价刷新分开显示。
+     纳斯达克100 https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies 2026-12-21
+     标普500 https://github.com/datasets/s-and-p-500-companies 2026-12-23 读取 */
+  const QUOTE_SYMBOLS = {
+    "us.NDX": "AAPL ABNB ADBE ADI ADP ADSK AEP ALAB AMAT AMD AMGN AMZN ANT APP ARM ASML AVGO AXON BKNG BKR CCEP CDNS CEG CMCSA COST CPRT CRWD CSCO CSX CTAS DASH DDOG EXC FANG FAST FER FTNT GEHC GILD GM GOOG GOOGL HLT HON HONA IDXX INTC INTU ISRG KDP KLAC KMB LIN LITE LRCX MAR MDLN MDLZ MELI META MNST MPWR MRNA MRVL MSFT MSTR MU NBIS NFLX NVDA NXPI ORLY PANW PAYX PCAR PDD PEP PLTR PYPL QCOM REGN RKLB ROP ROST SBUX SHOP SNDK SNPS SPCX STX TER TMUS TRI TSLA TTWO TXN VRTX WDAY WDC WMT XEL",
+    "us.INX": "A AAPL ABBV ABNB ABT ACGL ACN ADBE ADI ADM ADP ADSK AEE AEP AFL AIG AIZ AJG AKAM ALB ALGN ALL ALLE AMAT AMCR AMD AME AMGN AMP AMT AMZN ANET AON AOS APA APD APH APO APP APTV ARES ATO AVGO AVY AWK AXON AXP AZO BA BAC BALL BAX BBY BDX BE BEN BF.B BG BIIB BKNG BKR BLK BMY BNY BR BRK.B BRO BSX BX BXP C CAH CARR CASY CAT CB CBOE CBRE CCI CCL CDNS CDW CEG CF CFG CHD CHRW CHTR CI CIEN CINF CL CLX CMCSA CME CMG CMI CMS CNC CNP COF COHR COIN COO COP COR COST CPAY CPRT CPT CRH CRL CRM CRWD CSCO CSGP CSX CTAS CTSH CVNA CVS CVX D DAL DASH DD DDOG DE DECK DELL DG DGX DHI DHR DIS DLR DLTR DOC DOV DOW DPZ DRI DTE DUK DVA DVN DXCM EBAY ECHO ECL ED EFX EG EIX EL ELV EME EMR EOG EQIX EQT ERIE ES ESS ETN ETR EVRG EW EXC EXE EXPD EXPE EXR F FANG FAST FCX FDS FDX FDXF FE FERG FFIV FICO FIS FISV FITB FIX FLEX FOX FOXA FRT FSLR FTNT FTV GD GDDY GE GEHC GEN GEV GILD GIS GL GLW GM GNRC GOOG GOOGL GPC GPN GRMN GS GWW HAL HAS HBAN HCA HD HIG HII HLT HON HONA HOOD HPE HPQ HRL HSIC HST HSY HUBB HUM HWM IBKR IBM ICE IDXX IEX IFF ILMN INCY INTC INTU INVH IP IQV IR IRM ISRG IT ITW IVZ J JBHT JBL JCI JKHY JNJ JPM KDP KEY KEYS KHC KIM KKR KLAC KMB KMI KO KR L LDOS LEN LH LHX LII LIN LITE LLY LMT LNG LNT LOW LRCX LULU LUV LVS LYB LYV MA MAA MAR MAS MCD MCHP MCK MCO MDLZ MDT MET META MGM MKC MLM MMM MNST MO MPC MPWR MRK MRNA MRSH MRVL MS MSCI MSFT MSI MTB MTD MU NCLH NDAQ NDSN NEE NEM NFLX NI NKE NOC NOW NRG NSC NTAP NTRS NUE NVDA NVR NWS NWSA NXPI O ODFL OKE OKTA OMC ON ORCL ORLY OTIS OXY P PANW PAYX PCAR PCG PEG PEP PFE PFG PG PGR PH PHM PKG PLD PLTR PM PNC PNR PNW PODD PPG PPL PRU PSA PSX PTC PWR PYPL Q QCOM RCL RDDT REG REGN RF RJF RKT RL RMD ROIV ROK ROL ROP ROST RSG RTX RVTY SBAC SBUX SCHW SHW SJM SKYD SLB SMCI SN SNA SNDK SNPS SO SOLV SPG SPGI SRE STE STLD STT STX STZ SW SWK SWKS SYF SYK SYY T TDG TDY TEL TER TFC TGT TJX TKO TMO TMUS TPL TPR TRGP TRMB TROW TRV TSCO TSLA TSN TT TTWO TWLO TXN TXT TYL UAL UBER UDR UHS ULTA UNH UNP UPS URI USB V VEEV VICI VLO VLTO VMC VMRK VRSK VRSN VRT VRTX VST VTR VTRS VYLR VZ WAB WAT WDAY WDC WEC WELL WFC WM WMB WMT WRB WSM WST WTW WY WYNN XEL XOM XYL XYZ YUM ZBH ZBRA ZTS"
+  };
+  // 检索词和常见产品。与个人持仓关联表分开，手工关联不等于基金跟踪该指数。
+  const QUOTE_PRODUCTS = {
+    "us.NDX":["纳斯达克100","159941 159513 513100 513300 513110 159632 159501 159659","000000 000000 000000 021000"],
+    "us.INX":["标普500","513500 513650 159612 159655","000000 019305 000000"],
+    "us.DJI":["道琼斯","513400",""],
+    hkHSI:["恒生指数","159920 513600",""],
+    hkHSTECH:["恒生科技","513180 513130 159740","000000"],
+    hkHSCEI:["恒生中国企业","510900",""],
+    sh000300:["沪深300","510300 510310 510330 159919","000000 110020"],
+    sh000510:["中证A500","159338 159339 560610 563360","000000"],
+    sh000905:["中证500","510500 159922",""],
+    sh000852:["中证1000","512100 159845",""],
+    sh000016:["上证50","510050","110003"],
+    sh000001:["上证综指","510210",""],
+    sh000248:["主要消费","159928","000000"],
+    sz399986:["中证银行","512800 512700",""],
+    sz399001:["深证成指","159903",""],
+    sz399006:["创业板","159915","110026"],
+    sh000688:["科创50","588000 588080",""],
+    "em:2.H30269":["中证红利低波","",""],
+    "em:100.N225":["日经225","513880 513520",""],
+    "em:118.AU9999":["黄金ETF","518880 159934","000000"],
+    sh515450:["红利低波50","515450","000000"],
+    sh513800:["东证指数","513800","000000"],
+    usEQWL:["标普100等权","", "000000"]
+  };
+  const CSI_IDS={
+    sh000300:"000300",sh000510:"000510",sh000905:"000905",sh000852:"000852",sh000016:"000016",sh000001:"000001",
+    sh000248:"000000",sz399986:"399986",sh000688:"000688","em:2.H30269":"H30269"
+  };
+  // 恒生指数公司 2026-11-20 季检附录 1–3，2026-12-07 生效。只带公开代码和检索简称。
+  // https://www.hsi.com.hk/content/dam/wpb/hsil/en_hk/press_releases/content/20261120T174500.pdf
+  const HK_LIST_DAY="2026-12-07";
+  const HK_STOCK_NAMES={
+    1:"长和",2:"中电控股",3:"香港中华煤气",5:"汇丰控股",6:"电能实业",12:"恒基地产",16:"新鸿基地产",
+    20:"商汤",27:"银河娱乐",66:"港铁公司",100:"MiniMax",101:"恒隆地产",148:"建滔集团",175:"吉利汽车",
+    241:"阿里健康",267:"中信股份",285:"比亚迪电子",288:"万洲国际",291:"华润啤酒",300:"美的集团",316:"东方海外国际",
+    322:"康师傅控股",386:"中国石油化工股份",388:"香港交易所",522:"ASMPT",669:"创科实业",688:"中国海外发展",700:"腾讯控股",
+    728:"中国电信",762:"中国联通",823:"领展房产基金",836:"华润电力",857:"中国石油股份",868:"信义玻璃",883:"中国海洋石油",
+    939:"建设银行",941:"中国移动",960:"龙湖集团",968:"信义光能",981:"中芯国际",992:"联想集团",1024:"快手",
+    1038:"长江基建集团",1044:"恒安国际",1088:"中国神华",1093:"石药集团",1099:"国药控股",1109:"华润置地",1113:"长实集团",
+    1177:"中国生物制药",1209:"华润万象生活",1211:"比亚迪股份",1288:"农业银行",1299:"友邦保险",1347:"华虹半导体",1378:"中国宏桥",
+    1398:"工商银行",1519:"极兔速递",1698:"腾讯音乐",1729:"汇聚科技",1801:"信达生物",1810:"小米集团",1876:"百威亚太",
+    1888:"建滔积层板",1928:"金沙中国",1929:"周大福",1997:"九龙仓置业",2015:"理想汽车",2018:"瑞声科技",2020:"安踏体育",
+    2057:"中通快递",2269:"药明生物",2313:"申洲国际",2318:"中国平安",2319:"蒙牛乳业",2328:"中国财险",2331:"李宁",
+    2338:"潍柴动力",2359:"药明康德",2382:"舜宇光学科技",2388:"中银香港",2423:"贝壳",2475:"立讯精密",2476:"胜宏科技",
+    2513:"智谱",2525:"禾赛",2577:"英诺赛科",2600:"中国铝业",2618:"京东物流",2628:"中国人寿",2688:"新奥能源",
+    2706:"海致科技集团",2899:"紫金矿业",3308:"中际旭创",3317:"迅策",3328:"交通银行",3690:"美团",3692:"翰森制药",
+    3750:"宁德时代",3896:"金山云",3968:"招商银行",3988:"中国银行",3993:"洛阳钼业",6082:"壁仞科技",6160:"百济神州",
+    6181:"老铺黄金",6618:"京东健康",6690:"海尔智家",6809:"澜起科技",6862:"海底捞",6869:"长飞光纤光缆",9618:"京东集团",
+    9626:"哔哩哔哩",9633:"农夫山泉",9660:"地平线机器人",9678:"云知声",9698:"万国数据",9863:"零跑汽车",9866:"蔚来",
+    9868:"小鹏汽车",9880:"优必选",9888:"百度集团",9901:"新东方",9903:"天数智芯",9926:"康方生物",9961:"携程集团",
+    9987:"百胜中国",9988:"阿里巴巴",9992:"泡泡玛特",9999:"网易"
+  };
+  const HK_STOCK_CODES={
+    hkHSI:"5 939 1299 1398 388 3988 2318 3968 2388 2628 9988 3690 1211 669 9888 9618 9961 2020 9992 9633 175 1024 27 2319 300 66 288 2015 6690 9901 2313 291 322 2331 6862 1929 1928 6181 1044 1876 700 1810 9999 981 992 1347 2382 285 883 857 1 2899 1088 386 3750 267 2057 1378 1519 2338 3993 2618 2600 316 868 968 941 2 6 3 728 1038 836 762 2688 6160 2269 1801 2359 1093 1177 3692 6618 1099 241 16 823 1113 1109 1997 688 12 1209 101 960",
+    hkHSCEI:"939 1398 3988 2318 3968 1288 2628 2328 3328 9988 3690 1211 9888 9618 9987 9961 2020 9992 175 1024 9868 2015 700 1810 9999 981 992 9660 2513 100 883 857 1088 386 6160 1801 1093 3692 9926 6618 941 762 2423 1109 688 2899 1378 9633 267 2057",
+    hkHSTECH:"700 1810 9999 981 992 1347 2382 9660 20 2513 6869 522 2018 9880 100 3308 6082 285 2525 2577 9903 6809 3896 2475 1729 9698 3317 9678 2706 9988 3690 1211 9888 9618 9961 1024 9868 300 2015 6690 9626 9863 9866 1698 3750 1888 148 2476 6618 241"
+  };
+  const hkMemberKey=key=>"fund.hkMembers."+key;
+  function hkMemberBook(key,entry) {
+    const codes=HK_STOCK_CODES[key].split(" ");
+    const base=codes.map(c=>({q:"hk"+c.padStart(5,"0"),name:HK_STOCK_NAMES[c]}));
+    if(!entry)return {rows:base,date:HK_LIST_DAY,source:"恒生指数公司 · "+HK_LIST_DAY+" 生效"};
+    const {date,rows}=entry;
+    if(entry.key!==key||typeof date!=="string"||!/^\d{4}-\d\d-\d\d$/.test(date)||
+       date<HK_LIST_DAY||date>quoteMarketDay(key)||!Number.isFinite(Date.parse(date))||
+       new Date(date).toISOString().slice(0,10)!==date||!Array.isArray(rows)||rows.length!==codes.length)return null;
+    const seen=new Set();
+    for(const r of rows) {
+      if(typeof r?.q!=="string"||!/^hk(?!00000)\d{5}$/.test(r.q)||seen.has(r.q)||
+         typeof r.name!=="string"||!r.name.trim()||r.name.length>80)return null;
+      seen.add(r.q);
+    }
+    // 同一天须与官方表一致。两个 50 只指数不可互换，拒收错表和异常大面积更换。
+    const common=base.filter(r=>seen.has(r.q)).length;
+    if(common<base.length*(date===HK_LIST_DAY?1:0.8))return null;
+    if(date===HK_LIST_DAY)return hkMemberBook(key);
+    return {date,source:"维基百科 · "+date+" 名单",rows:rows.map(({q,name})=>({q,name:HK_STOCK_NAMES[+q.slice(2)]||name}))};
+  }
+  function readHkMembers(key) {
+    try {
+      const saved=JSON.parse(localStorage.getItem(hkMemberKey(key)));
+      const valid=saved&&hkMemberBook(key,saved);
+      if(valid)return valid;
+    } catch(e) {}
+    return hkMemberBook(key);
+  }
+  function acceptHkMembers(key,date,rows) {
+    const next=hkMemberBook(key,{key,date,rows}),current=readHkMembers(key);
+    if(!next||next.date<current.date)throw Error("名录未通过核对");
+    if(next.date===current.date) {
+      const same=new Set(current.rows.map(r=>r.q));
+      if(next.rows.some(r=>!same.has(r.q)))throw Error("同日名单不符");
+      return current;
+    }
+    try {localStorage.setItem(hkMemberKey(key),JSON.stringify({key,date,rows:next.rows}));} catch(e) {}
+    return next;
+  }
+  // 只从成分表旁的明确日期取数，不用页面编辑日期、请求时间或下一次预告。
+  function hkListDate(table) {
+    const labels=[table.caption,table.previousElementSibling,table.previousElementSibling?.previousElementSibling];
+    for(const el of labels) {
+      if(!el||!/^CAPTION|^P$|^H[2-5]$|^DIV$/.test(el.tagName))continue;
+      const t=el.textContent.trim();
+      if(t.length>260||/预告|預告|即将|即將|将于|將於/.test(t))continue;
+      const ds=Array.from(t.matchAll(/(20\d\d)\s*[年./-]\s*(\d{1,2})\s*[月./-]\s*(\d{1,2})/g));
+      if(ds.length===1&&/生效|截至|成[份分]|名单|名單|更新/.test(t))return ds[0].slice(1).map(s=>s.padStart(2,"0")).join("-");
+    }
+    return "";
+  }
+  const LIST_PAGES={
+    "us.NDX":["List_of_NASDAQ-100_companies",98,110],
+    "us.INX":["List_of_S%26P_500_companies",495,515],
+    usEQWL:["S%26P_100",98,105],
+    "us.DJI":["Dow_Jones_Industrial_Average",30,30],
+    hkHSI:["恒生指數",95,95],
+    hkHSCEI:["恒生中國企業指數",50,50],
+    hkHSTECH:["恒生科技指數",50,50]
+  };
+  function quoteFamily(q) {
+    const k=quoteIdentity(q);
+    if(/^em:2\.\d{6}$/.test(k))return Object.keys(CSI_IDS).find(id=>CSI_IDS[id]===k.slice(5))||"";
+    const alias={sz399300:"sh000300",sz399905:"sh000905",usQQQ:"us.NDX",usQQQM:"us.NDX",
+      usVOO:"us.INX",usIVV:"us.INX",usSPY:"us.INX",usDIA:"us.DJI"};
+    if(alias[k])return alias[k];
+    if(QUOTE_PRODUCTS[k])return k;
+    return Object.keys(QUOTE_PRODUCTS).find(key=>{
+      const [,listed,otc]=QUOTE_PRODUCTS[key];
+      return listed.split(" ").some(c=>c&&codeToQ(c)===k) || otc.split(" ").some(c=>c&&"jj"+c===k);
+    }) || "";
+  }
+
+  // 只接受预设指数的公开名单。目录异常不覆盖当前名单，也不从行情涨跌反推成分。
+  async function fetchMemberList(key) {
+    const id=CSI_IDS[key], page=LIST_PAGES[key],hk=!!HK_STOCK_CODES[key];
+    if(!id&&!page)throw Error("没有可用名录");
+    const url=id?"https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/"+id+"cons.xls"
+      :hk?"https://zh.wikipedia.org/w/api.php?action=parse&format=json&formatversion=2&origin=*&variant=zh-hans&prop=text&page="+encodeURIComponent(page[0])
+      :"https://en.wikipedia.org/w/api.php?action=parse&format=json&formatversion=2&origin=*&redirects=1&prop=text&page="+page[0];
+    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),11000);
+    try {
+      const res=await fetch(url,{credentials:"omit",referrerPolicy:"no-referrer",signal:ctrl.signal,redirect:"error"});
+      if(!res.ok)throw Error("名录暂不可用");
+      if(id) {
+        const data=await parseCsiMembers(await res.arrayBuffer(),id);
+        const expected={"000300":300,"000510":500,"000905":500,"000852":1000,"000016":50,"000688":50}[id];
+        if(!data.rows.length||(expected&&data.rows.length!==expected))throw Error("成分表不完整");
+        return {rows:data.rows,source:"中证指数 · "+data.date};
+      }
+      const data=await res.json(),html=data?.parse?.text;
+      if(!html || typeof html!=="string" || html.length>4000000)throw Error("缺少公开名录");
+      // template 内的链接、图片、脚本不激活。仅取表格的文字，严格校验市场和代码。
+      const tpl=document.createElement("template");
+      tpl.innerHTML=html;
+      const clean=e=>e.textContent.replace(/\[[^\]]*\]/g,"").replace(/\s+/g," ").trim();
+      if(hk) {
+        const title=data.parse.title;
+        if(title!==page[0] && title!==QUOTE_PRODUCTS[key][0]+(key==="hkHSI"?"":"指数"))throw Error("指数不符");
+      }
+      for(const table of tpl.content.querySelectorAll("table.wikitable")) {
+        const headers=Array.from(table.rows[0]?.cells||[],clean);
+        const ci=headers.findIndex(h=>hk?/^(?:股票|股份|证券|證券)?代[码碼]|^(?:stock code|ticker|code)$/i.test(h):/^(ticker|stock code|code|symbol|sehk)(\s|$)/i.test(h));
+        const ni=headers.findIndex(h=>hk?/^(?:中文|公司|股票|股份|证券|證券|成[份分]股)*(?:名称|名稱|简称|簡稱|公司|成[份分]股)$|^(?:company|name|stock name)$/i.test(h):/^(company|name|security|constituent|stock name)(\s|$)/i.test(h));
+        if(ci<0||ni<0||headers.some(h=>/^(added|removed|change|reason)$/i.test(h)))continue;
+        const date=hk?hkListDate(table):"";
+        if(hk&&(!date||headers.some(h=>/加入|剔除|移除|变动|變動/.test(h))))continue;
+        const out=new Map();
+        for(const tr of Array.from(table.rows).slice(1)) {
+          if(!tr.cells[ni]||!tr.cells[ci])continue;
+          const ticker=hk?clean(tr.cells[ci]).replace(/^(?:SEHK|HKEX|港交所|港股|港[交聯联]所)\s*[:：]?\s*/i,"").replace(/\.HK$/i,"")
+            :clean(tr.cells[ci]).replace(/^(?:SEHK|HKEX|NYSE|Nasdaq)\s*:\s*/i,"");
+          if(!(hk?/^\d{1,5}$/:/^[A-Z]{1,6}(?:\.[AB])?$/).test(ticker))continue;
+          const q=hk?"hk"+ticker.padStart(5,"0"):"us"+ticker;
+          if(hk&&out.has(q)){out.clear();break;}
+          out.set(q,{q,name:clean(tr.cells[ni]).slice(0,80)});
+        }
+        if(hk) {
+          if(out.size===page[1])return acceptHkMembers(key,date,[...out.values()]);
+          continue;
+        }
+        if(out.size>=page[1]&&out.size<=page[2])return {rows:[...out.values()],source:"维基百科 · 本次查询"};
+      }
+      throw Error("名录未通过核对");
+    } finally {clearTimeout(timer);}
+  }
+
+  // 只读中证公开成分清单，按表头、指数、日期和交易所整表校验，拒绝猜测列号或市场。
+  async function parseCsiMembers(buf, index) {
+    function check(ok) { if (!ok) throw Error("中证成分表格式或标的不匹配"); }
+    const size=buf.byteLength;
+    check(size>=512 && size<=6*1024*1024 && /^(?:\d{6}|H30269)$/.test(index));
+    const ole=new DataView(buf), u16=(v,p)=>v.getUint16(p,true), u32=(v,p)=>v.getUint32(p,true);
+    function readBiff() {
+      // 普通大小的 Workbook 流。只接受头部 DIFAT 可覆盖的文件，不加载宏或其他流。
+      check(u32(ole,0)===0xe011cfd0 && u32(ole,4)===0xe11ab1a1 && u16(ole,28)===0xfffe);
+      const width=2**u16(ole,30), count=size/width-1, nfat=u32(ole,44);
+      check([512,4096].includes(width) && Number.isInteger(count) && nfat>0 && nfat<=109 && !u32(ole,72));
+      const used=new Set(), fat=[];
+      function sector(id) {
+        check(id<count && !used.has(id));
+        used.add(id);
+        return (id+1)*width;
+      }
+      for(let i=0;i<nfat;i++) fat.push(sector(u32(ole,76+4*i)));
+      check(fat.length*width>=count*4);
+      function chain(id,len) {
+        const blocks=[];
+        while(id!==0xfffffffe) {
+          blocks.push(sector(id));
+          id=u32(ole,fat[Math.floor(id*4/width)]+id*4%width);
+        }
+        if(len!=null) check(len>=4096 && Math.ceil(len/width)===blocks.length);
+        const data=new Uint8Array(blocks.length*width);
+        blocks.forEach((p,i)=>data.set(new Uint8Array(buf,p,width),i*width));
+        return new DataView(data.buffer,0,len??data.length);
+      }
+      const dir=chain(u32(ole,48)), decoder=new TextDecoder("utf-16le");
+      let book;
+      for(let i=0;i<dir.byteLength;i+=128) {
+        if(dir.getUint8(i+66)!==2)continue;
+        const n=u16(dir,i+64);
+        check(n>=2 && n<=64 && !(n%2));
+        if(!/^(Workbook|Book)$/i.test(decoder.decode(new Uint8Array(dir.buffer,i,n-2))))continue;
+        check(!book && !u32(dir,i+124));
+        book=chain(u32(dir,i+116),u32(dir,i+120));
+      }
+      check(book);
+      const w=p=>u16(book,p), d=p=>u32(book,p), byte=p=>book.getUint8(p);
+      function records(pos,kind) {
+        check(w(pos)===0x809 && w(pos+4)===0x600 && w(pos+6)===kind);
+        const out=[];
+        while(pos+4<=book.byteLength) {
+          const tag=w(pos), n=w(pos+2), p=pos+4;
+          check(p+n<=book.byteLength && n<=8224 && out.length<80000 && tag!==0x2f);
+          if(tag===10)return out;
+          out.push({tag,p,n});pos=p+n;
+        }
+        throw Error("中证成分表缺少结束标记");
+      }
+      const globals=records(0,5), sheets=globals.filter(r=>r.tag===0x85);
+      check(sheets.length===1 && sheets[0].n>=8 && w(sheets[0].p+4)===0);
+      const table=[], strings=[];
+      table.shiftDays=globals.some(r=>r.tag===0x22 && r.n===2 && w(r.p)===1)?1462:0;
+      // SST 中跨 CONTINUE 记录的字符段带独立宽度标志；恰在字符串间分段则没有。
+      let i=globals.findIndex(r=>r.tag===0xfc);
+      if(i>=0) {
+        let rec=globals[i], p=rec.p+8, end=rec.p+rec.n;
+        const total=d(rec.p+4);
+        check(rec.n>=8 && total<=40000);
+        function next() {
+          rec=globals[++i];check(rec && rec.tag===0x3c && rec.n);
+          p=rec.p;end=p+rec.n;
+        }
+        function take() { if(p===end)next();return byte(p++); }
+        const word=()=>take()+256*take();
+        for(let j=0;j<total;j++) {
+          const n=word(), flag=take(), runs=flag&8?word():0, ext=flag&4?word()+65536*word():0;
+          check(n<=512 && !(flag&~13) && runs<=512 && ext<=8192);
+          let wide=flag&1, str="";
+          for(let k=0;k<n;k++) {
+            if(p===end){next();wide=take();}
+            check(wide<=1 && p+1+wide<=end);
+            str+=String.fromCharCode(wide?w(p):byte(p));p+=1+wide;
+          }
+          for(let k=0;k<runs*4+ext;k++)take();
+          strings.push(str);
+        }
+      }
+      function rk(x) {
+        const f=new DataView(new ArrayBuffer(8));f.setUint32(4,x&~3,true);
+        return (x&2?x>>2:f.getFloat64(0,true))/(x&1?100:1);
+      }
+      for(const {tag,p,n} of records(d(sheets[0].p),16)) {
+        check(![6,0x205,0xe5].includes(tag));
+        if(![0xfd,0x203,0x27e,0xbd,0x204].includes(tag))continue;
+        check(n>=9);
+        const row=w(p), col=w(p+2);
+        check(row<=6000 && col<9);
+        const line=table[row]||(table[row]=[]);
+        function put(c,x){check(c<9 && line[c]==null && x!=null);line[c]=x;}
+        if(tag===0xfd){check(n===10);put(col,strings[d(p+6)]);}
+        if(tag===0x203){check(n===14);put(col,book.getFloat64(p+6,true));}
+        if(tag===0x27e){check(n===10);put(col,rk(d(p+6)));}
+        if(tag===0xbd){
+          const last=w(p+n-2);check(last>=col && last<9 && n===6+6*(last-col+1));
+          for(let c=col;c<=last;c++)put(c,rk(d(p+6+6*(c-col))));
+        }
+        if(tag===0x204){
+          const k=w(p+6),wide=byte(p+8);check(k<=512 && wide<=1 && n===9+k*(wide+1));
+          put(col,Array.from({length:k},(_,j)=>String.fromCharCode(wide?w(p+9+j*2):byte(p+9+j))).join(""));
+        }
+      }
+      return table;
+    }
+    const table=u32(ole,0)===0x04034b50?await intakeExcel(buf):readBiff();
+    const head=[/^日期(date)?$/, /^指数代码(indexcode)?$/, /^指数名(称)?(indexname)?$/,
+      /^指数英文名(称)?(indexname(eng|english))?$/, /^成分券代码((con|constituent)code)?$/,
+      /^成分券名(称)?((con|constituent)name)?$/, /^成分券英文名(称)?((con|constituent)name(eng|english))?$/,
+      /^交易所(exchange)?$/, /^交易所英文名(称)?(exchange(eng|english))?$/];
+    const clean=x=>String(x??"").trim(), code=x=>/^\d{1,6}$/.test(clean(x))?clean(x).padStart(6,"0"):clean(x);
+    check(table.length>=2 && table.length<=6001 && table[0]?.length===9 &&
+      head.every((re,i)=>re.test(clean(table[0][i]).toLowerCase().replace(/[\s().（）]/g,""))));
+    const rows=[], seen=new Set();
+    let date="";
+    for(const r of table.slice(1)){
+      check(r && r.length<=9 && code(r[1])===index && clean(r[2]));
+      let day=clean(r[0]);
+      if(/^\d{5}$/.test(day))day=new Date((+day+table.shiftDays-25569)*86400000).toISOString().slice(0,10);
+      day=day.replace(/^(\d{4})([-/]?)(\d{2})\2(\d{2})$/,"$1-$3-$4");
+      check(/^(19|20)\d\d-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)) &&
+        new Date(day).toISOString().slice(0,10)===day && (!date || day===date));
+      date=day;
+      const market=clean(r[7]), id=code(r[4]), name=clean(r[5]);
+      const prefix=/^(上海证券交易所|上交所)$/.test(market)?"sh":/^(深圳证券交易所|深交所)$/.test(market)?"sz":/^(北京证券交易所|北交所)$/.test(market)?"bj":"";
+      const q=prefix+id;
+      check(/^(sh6\d{5}|sz[03]\d{5}|bj(?:[48]\d{5}|92\d{4}))$/.test(q) && !seen.has(q) && name && name.length<=80);
+      seen.add(q);rows.push({q,name});
+    }
+    return {date,rows};
+  }
+
+  function listedProducts(key,kind) {
+    const spec=QUOTE_PRODUCTS[key];
+    if(!spec)return [];
+    const off=kind==="off";
+    return spec[off?2:1].split(" ").filter(Boolean).map(c=>({q:off?"jj"+c:codeToQ(c)}));
+  }
+  async function findProducts(key,kind) {
+    const keyword=QUOTE_PRODUCTS[key][0], off=kind==="off";
+    const all=off?await lookupFundCode(keyword,true):await suggestSymbols(keyword);
+    if(!Array.isArray(all))throw Error("检索暂不可用");
+    const hits=[];
+    for(const entry of all) {
+      const name=String(entry?.NAME||entry?.name||"").trim();
+      const code=String(entry?.CODE||entry?.code||"").trim();
+      if(!/^\d{6}$/.test(code)||!name)continue;
+      const q=codeToQ(code);
+      const listed=/^(?:sh|sz)/.test(q);
+      if(off?(listed || /^(?:ETF|LOF)$/i.test(entry.TYPE||"")):
+          (!listed || entry.mk!==q.slice(0,2) || !/ETF|LOF/i.test(name+" "+entry.type)))continue;
+      // 相关产品按名称匹配，不能用同类持仓凑数或把不同指数称为同一指数。
+      if(key==="hkHSI" ? !/恒生指数/.test(name) :
+         IDX_PAT[key] ? !IDX_PAT[key](name) : !name.replace(/\s/g,"").includes(keyword))continue;
+      hits.push({q,name});
+    }
+    return hits;
+  }
+
+  function newQuoteList(q,key,kind) {
+    let rows=[],source="";
+    if(kind==="stocks") {
+      if(HK_STOCK_CODES[key]) {
+        ({rows,source}=readHkMembers(key));
+      } else if(QUOTE_SYMBOLS[key]) {
+        rows=QUOTE_SYMBOLS[key].split(" ").map(t=>({q:"us"+t}));
+        source=key==="us.NDX"?"维基百科 · 2026-12-21":"DataHub · 2026-12-23 取表";
+      }
+    } else rows=listedProducts(key,kind).filter(r=>r.q!==quoteIdentity(q));
+    return {q,key,kind,rows,source,limit:0,filter:"",sort:kind==="stocks"?"pct":"",dir:-1,notice:"",asOf:"",busy:false};
+  }
+
+  function quoteLinkPanel(assets) {
+    return '<div class="card qfunds" id="qLinks">'+
+      '<div class="ql-tabs" role="group" aria-label="行情相关内容">'+
+      '<button data-panel="stocks">成分股</button><button data-panel="funds">关联基金</button>'+
+      '<button data-panel="held">相关资产</button></div>'+
+      '<div id="qlHeld">'+assets+'</div><div id="qlList" hidden></div></div>';
+  }
+  function shelfList(s) {
+    const kind=s.tab==="funds"?s.kind:s.tab;
+    return s.lists[kind] || (s.lists[kind]=newQuoteList(s.q,s.key,kind));
+  }
+  function matchQuoteRows(list) {
+    const term=list.filter.toUpperCase();
+    const rows=term?list.rows.filter(r=>
+      [watchCodeLabel(r.q),r.value?.name,r.name].some(t=>t&&t.toUpperCase().includes(term))):list.rows;
+    return rows;
+  }
+  // 成分股的上一笔只取本名单同一代码的报价，不改自选页的比较基准。
+  function flashMember(el,prev,next) {
+    if(!prev||!next)return;
+    const before=prev.price.toFixed(prev.dp),after=next.price.toFixed(next.dp);
+    if(before!==after)flashTick(el,next.price>prev.price);
+  }
+  function validListQuote(v) {
+    return v&&!v.err&&Number.isFinite(v.price)&&v.price>0;
+  }
+  function listPct(pct) {
+    return pct==null?"—":(pct>0?"+":"")+pct.toFixed(2)+"%";
+  }
+  let memberFeed=null;
+  function stopMemberFeed() {
+    if(!memberFeed)return;
+    clearTimeout(memberFeed.timer);
+    memberFeed.ctrl?.abort();
+    memberFeed=null;
+  }
+  // 只刷新屏幕内的成分股。逐行更新数字，不重建搜索框、不改变排序和滚动位置。
+  function startMemberFeed(s,list,panel,shown) {
+    const feed=memberFeed={timer:null,ctrl:null};
+    const byCode=new Map(shown.map(r=>[r.q,r]));
+    const head=panel.querySelector(".ql-head"), rows=panel.querySelectorAll(".ql-row");
+    const status=panel.querySelector(".ql-time");
+    const current=()=>memberFeed===feed&&S.page==="quote"&&S.qCode===s.q&&S.qShelf===s&&
+      s.tab==="stocks"&&panel.isConnected&&!list.busy;
+    const paused=()=>document.hidden||S.detailCode||$("sheetMask")?.classList.contains("on");
+    const poll=async()=>{
+      if(!current())return;
+      let delay=1000;
+      try {
+        if(paused())return;
+        const top=Math.max(0,head.getBoundingClientRect().bottom);
+        if(top>=innerHeight||panel.getBoundingClientRect().bottom<=0)return;
+        const visible=[];
+        for(const el of rows) {
+          const rect=el.getBoundingClientRect();
+          if(rect.top>=innerHeight)break;
+          if(rect.bottom>top&&rect.height>0)visible.push(el);
+          if(visible.length===101)break;
+        }
+        if(!visible.length)return;
+        const values={},ctrl=feed.ctrl=new AbortController();
+        const timeout=setTimeout(()=>ctrl.abort(),9000);
+        try {await loadTxQuotes(visible.map(el=>el.dataset.asset),values,{signal:ctrl.signal,directory:true});}
+        finally {clearTimeout(timeout);feed.ctrl=null;}
+        if(!current()||paused())return;
+        if(ctrl.signal.aborted||!visible.some(el=>validListQuote(values[el.dataset.asset])))throw Error("无报价");
+        const at=Date.now();
+        for(const el of visible) {
+          const row=byCode.get(el.dataset.asset),v=values[row.q],prev=row.value;
+          const next=row.value=validListQuote(v)?{...v,at}:null;
+          const price=el.children[1],pct=el.children[2],col=watchTone(next?.pct);
+          if(next?.name&&next.name!==prev?.name) {
+            const ticker=watchCodeLabel(row.q),label=el.firstElementChild;
+            label.textContent=next.name;
+            if(next.name!==ticker)label.appendChild(document.createElement("small")).textContent=ticker;
+          }
+          const px=next?next.price.toFixed(next.dp):"—",change=listPct(next?.pct);
+          if(price.textContent!==px)price.textContent=px;
+          if(pct.textContent!==change)pct.textContent=change;
+          if(prev?.pct!==next?.pct)price.style.color=pct.style.color=col;
+          flashMember(el,prev,next);
+        }
+        if(list.quoteWarning&&shown.every(row=>row.value)) {
+          list.quoteWarning=false;list.notice="";
+          panel.querySelector(".ql-hint")?.remove();
+        }
+        status.textContent="可见行更新 "+new Date(at).toTimeString().slice(0,8);
+      } catch(e) {
+        if(current()&&!paused())status.textContent="更新失败，保留上次报价";
+        delay=5000;
+      } finally {
+        if(current())feed.timer=setTimeout(poll,delay);
+      }
+    };
+    feed.timer=setTimeout(poll,list.quoteWarning&&!shown.some(row=>row.value)?5000:1000);
+  }
+  function drawQuoteList(s,list,previous) {
+    const panel=$("qlList");
+    if(!panel||S.page!=="quote"||S.qCode!==s.q||S.qShelf!==s||s.tab==="held"||shelfList(s)!==list)return;
+    stopMemberFeed();
+    const stocks=list.kind==="stocks", off=list.kind==="off";
+    const label=QUOTE_PRODUCTS[s.key]?.[0]||"";
+    const disabled=list.busy?" disabled":"";
+    let html="";
+    if(!stocks)html+='<div class="ql-kinds">'+[["listed","场内基金"],["off","场外基金"]].map(([k,title])=>
+      '<button data-kind="'+k+'" aria-pressed="'+(list.kind===k)+'">'+title+'</button>').join("")+'</div>';
+    const available=stocks?(LIST_PAGES[s.key]||CSI_IDS[s.key]):label;
+    if(!available) {
+      const msg=stocks?(/^(?:us[^.]|hk\d|(?:sh6|sz[03]|bj)\d)/.test(quoteIdentity(s.q))?
+        "个股没有成分股，可在指数行情中查看。":"暂未收录这个标的的成分股名单。"):"暂未收录这个标的的关联基金。";
+      panel.innerHTML=html+'<div class="ql-empty">'+msg+'</div>';
+      return;
+    }
+    const matched=matchQuoteRows(list),total=matched.length,shown=matched.slice(0,list.limit);
+    const action=(id,title)=>'<button data-load="'+id+'"'+disabled+'>'+title+'</button>';
+    const meta=stocks?[label,list.rows.length?list.rows.length+" 只":""].filter(Boolean).join(" · "):label+" · "+(off?"按日公布净值":"场内交易");
+    html+='<div class="ql-meta"><span>'+esc(meta)+(list.source?'<span class="ql-source">'+esc(list.source)+'</span>':"")+'</span>'+
+      (list.rows.length?action("lookup",stocks?"更新名单":"查找更多"):"")+'</div>';
+    if(stocks && list.rows.length>20)html+='<div class="ql-search"><input type="search" id="qlTerm" maxlength="40" aria-label="搜索成分股" placeholder="代码或已加载的名称" value="'+esc(list.filter)+'">'+
+      action("filter","查找")+(list.filter?action("reset","清除"):"")+'</div>';
+    const summary=shown.length<total?"已载 "+shown.length+"/"+total+" · 按已载排序":list.filter?"匹配 "+shown.length+" 只":"";
+    if(total)html+='<div class="ql-meta"><span>'+(summary?'<span>'+esc(summary)+'</span>':"")+'<span class="ql-time">'+(list.asOf?"查询 "+esc(list.asOf):"")+
+      '</span></span>'+action("refresh","刷新报价")+'</div>';
+    if(list.busy)html+='<div class="ql-hint" role="status">正在读取'+(total?"数据":"名单")+'…</div>';
+    else if(list.notice)html+='<div class="ql-hint" role="status">'+esc(list.notice)+'</div>';
+    if(!list.rows.length&&!list.busy)html+='<div class="ql-empty">'+(stocks?"暂时无法获取成分股名单":"暂未找到匹配的基金")+
+       action("lookup","重新查询")+'</div>';
+    if(list.rows.length&&!shown.length&&!list.busy)html+='<div class="ql-empty">没有匹配项，试试完整股票代码</div>';
+    if(shown.length) {
+      const sort=(k,t)=>'<button data-sort="'+k+'" aria-label="按'+t+'排序" class="'+(list.sort===k?"on":"")+'">'+t+
+        '<span>'+(list.sort===k?(list.dir===1?"↑":"↓"):"↕")+'</span></button>';
+      html+='<div class="ql-grid ql-head"><span>名称</span>'+sort("price",off?"单位净值":"最新")+sort("pct",off?"日涨幅":"涨跌幅")+'</div>';
+      if(list.sort)shown.sort((a,b)=>{
+        const x=a.value?.[list.sort],y=b.value?.[list.sort];
+        return x==null?(y==null?0:1):y==null?-1:(x-y)*list.dir;
+      });
+      for(const row of shown) {
+        const v=row.value,ticker=watchCodeLabel(row.q), name=v?.name||row.name||ticker;
+        const pct=v?.pct,price=v?.price;
+        const meta=name!==ticker?ticker:"";
+        const day=off&&/^\d{4}-\d{2}-\d{2}$/.test(v?.time||"")?'<small>'+v.time+'</small>':"";
+        const col=watchTone(pct);
+        html+='<button type="button" class="ql-grid ql-row" data-asset="'+esc(row.q)+'">'+
+          '<span class="ql-name">'+esc(name)+(meta?'<small>'+esc(meta)+'</small>':"")+'</span>'+
+          '<b style="color:'+col+'">'+(price==null?"—":price.toFixed(v.dp))+day+'</b>'+
+          '<b style="color:'+col+'">'+listPct(pct)+'</b></button>';
+      }
+      if(shown.length<total)html+='<div class="ql-more">'+action("more","加载更多 · 还有 "+(total-shown.length)+" 只")+'</div>';
+    }
+    if(!stocks&&total)html+='<div class="ql-note">按产品资料和名称关联，非全部基金。</div>';
+    panel.innerHTML=html;
+    if(stocks&&shown.length&&!list.busy) {
+      if(previous)panel.querySelectorAll(".ql-row").forEach((el,i)=>flashMember(el,previous.get(shown[i].q),shown[i].value));
+      startMemberFeed(s,list,panel,shown);
+    }
+  }
+
+  // 默认只看持仓。点开后才加载，名单和基金不轮询，也不逐股补发。
+  async function loadQuoteList(s,list,action) {
+    if(list.busy)return;
+    const stocks=list.kind==="stocks", key=list.key;
+    if(stocks?(!LIST_PAGES[key]&&!CSI_IDS[key]):!QUOTE_PRODUCTS[key])return drawQuoteList(s,list);
+    const previous=stocks&&action==="refresh"?new Map(list.rows.map(r=>[r.q,r.value])):null;
+    list.busy=true;list.notice="";list.quoteWarning=false;
+    const batch=101;
+    let loadingCatalog=false;
+    try {
+      const lookup=action==="lookup"||!list.rows.length;
+      if(lookup) {
+        loadingCatalog=true;
+        drawQuoteList(s,list);
+        if(stocks) {
+          const next=await fetchMemberList(key);
+          list.rows=next.rows;list.source=next.source;
+        } else {
+          const next=await findProducts(key,list.kind);
+          const known=new Map(list.rows.map(r=>[r.q,r]));
+          const previous=known.size;
+          next.forEach(r=>{if(!known.has(r.q)&&r.q!==quoteIdentity(s.q))known.set(r.q,r);});
+          list.rows=[...known.values()];
+          if(known.size===previous&&previous)list.notice="没有找到更多相关基金";
+        }
+        list.limit=0;list.filter="";list.asOf="";loadingCatalog=false;
+      }
+      const start=action==="more"?list.limit:0;
+      if(!list.limit||action==="more")list.limit=Math.min(list.rows.length,start+batch);
+      const rows=matchQuoteRows(list).slice(start,list.limit).filter(row=>
+        action==="refresh" || !row.value || Date.now()-row.value.at>60000);
+      if(!rows.length)return;
+      drawQuoteList(s,list);
+      let missing=0;
+      for(let i=0;i<rows.length;i+=batch) {
+        if(S.qShelf!==s||S.page!=="quote"||s.tab==="held"||shelfList(s)!==list){
+          list.started=false;return;
+        }
+        const chunk=rows.slice(i,i+batch),values={};
+        const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),9000);
+        try {await loadTxQuotes(chunk.map(r=>r.q),values,{signal:ctrl.signal,directory:true});}
+        finally {clearTimeout(timer);}
+        for(const row of chunk) {
+          const v=values[row.q];
+          if(!validListQuote(v)) {
+            missing++;row.value=null;continue;
+          }
+          row.value={...v,dp:list.kind==="listed"?3:v.dp,at:Date.now()};
+        }
+        if(!chunk.some(r=>r.value))break;
+      }
+      list.asOf=new Date().toTimeString().slice(0,8);
+      if(missing){list.quoteWarning=true;list.notice="部分报价未取到，缺失项显示 —";}
+    } catch(e) {
+      list.quoteWarning=!loadingCatalog;
+      list.notice=list.rows.length?(loadingCatalog?"名单更新失败，已保留原列表":"报价暂不可用，请稍后刷新"):"数据源暂不可用，请稍后再试";
+    } finally {
+      list.busy=false;
+      drawQuoteList(s,list,previous);
+    }
+  }
+
+
+  function bindQuoteLinks(q,name) {
+    const root=$("qLinks"),button=$("qWatch");
+    button.onclick=()=>addFromQuote(q,S.wq[q]?.name||S.qTrend?.name||name);
+    paintQuoteWatch();
+    if(S.qShelf?.q!==q)S.qShelf={q,key:quoteFamily(q),tab:"held",kind:"listed",lists:{}};
+    const s=S.qShelf;
+    const select=()=>{
+      stopMemberFeed();
+      root.querySelectorAll("[data-panel]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===s.tab)));
+      $("qlHeld").hidden=s.tab!=="held";
+      $("qlList").hidden=s.tab==="held";
+      if(s.tab==="held")return;
+      const list=shelfList(s);
+      if(list.started)drawQuoteList(s,list);
+      else {list.started=true;loadQuoteList(s,list,"first");}
+    };
+    root.addEventListener("click",e=>{
+      const el=e.target.closest("button");
+      if(!el||el.disabled||S.qShelf!==s)return;
+      const {panel,kind,sort,load,asset}=el.dataset;
+      if(panel||kind) {
+        const top=root.getBoundingClientRect().top;
+        const offset=parseFloat(getComputedStyle(root.querySelector(".ql-tabs")).top)||0;
+        if(panel)s.tab=panel;
+        if(kind)s.kind=kind;
+        select();
+        if(top<offset)window.scrollBy(0,root.getBoundingClientRect().top-offset);
+        return;
+      }
+      if(s.tab==="held")return;
+      const list=shelfList(s);
+      if(sort) {
+        list.dir=list.sort===sort?-list.dir:-1;list.sort=sort;
+        drawQuoteList(s,list);
+      } else if(load) {
+        if(list.busy)return;
+        if(load==="filter" || load==="reset")list.filter=load==="filter"?$("qlTerm").value.trim():"";
+        loadQuoteList(s,list,load);
+      } else if(asset) {
+        const row=list.rows.find(r=>r.q===asset);
+        if(!row || asset===q)return;
+        if(row.value)S.wq[asset]={...row.value};
+        else S.wq[asset]={name:row.name||S.wq[asset]?.name||watchCodeLabel(asset)};
+        const parent={q,shelf:s,from:S.quoteFrom,mode:S.qMode,scroll:window.scrollY,
+          kl:S.qKl,trend:S.qTrend,five:S.qFive,yest:S.qYest?.status==="loading"?null:S.qYest};
+        // 保存来处，用返回键恢复父列表，不让个股行情覆盖原指数缓存。
+        const trail=(S.qTrail||[]).concat(parent).slice(-8);
+        goQuote(asset,trail);
+        window.scrollTo(0,0);
+      }
+    });
+    root.addEventListener("keydown",e=>{
+      if(e.target.id==="qlTerm"&&e.key==="Enter"&&!e.isComposing){
+        e.preventDefault();root.querySelector('[data-load="filter"]')?.click();
+      }
+    });
+    select();
+  }
+  function returnToIndex() {
+    const prev=S.qTrail.pop();
+    clearTimeout(S.qTimer);S.qTimer=null;
+    S.qGen=(S.qGen||0)+1;
+    Object.assign(S,{qCode:prev.q,qShelf:prev.shelf,quoteFrom:prev.from,qMode:prev.mode,
+      qKl:prev.kl,qTrend:prev.trend,qFive:prev.five,qYest:prev.yest});
+    render();
+    window.scrollTo(0,prev.scroll);
+  }
+
   function renderQuotePage() {
     const q = S.qCode;
     if (!q) { S.page = null; render(); return; }
@@ -3999,11 +5038,12 @@
     const qcell = (k1, v, id) => '<div class="qs"><span>' + k1 + "</span><b" +
       (id ? ' id="' + id + '"' : "") + ">" + v + "</b></div>";
 
-    /* 这只指数/ETF 对应的、我持有的基金（没有就整块不出现） */
+    /* 个人相关资产与公开名录分开。没有持仓也能浏览成分股、关联基金。 */
     const holdMap = {};
     held().forEach((h) => { holdMap[h.code] = h; });
     /* 手工表 + 名称关键词匹配，去重后一起显示（纯本地，不用等网络） */
-    const relCodes = Array.from(new Set(relatedFundCodes(q)));
+    const primary=quoteIdentity(q);
+    const relCodes = Array.from(new Set(relatedFundCodes(q).concat(primary===q?[]:relatedFundCodes(primary))));
     const relFunds = relCodes.map((c) => holdMap[c]).filter(Boolean);
     /* 第二列：单日收益（2026-12-03 用户要求把 15 日折线换掉）。
        口径和持仓页 dayCellOf 完全一致：有最新净值的显示「今日」，
@@ -4030,13 +5070,12 @@
         '<span style="color:' + rc + '">' + (rate > 0 ? "+" : "") + rate.toFixed(2) + "%</span>";
     };
 
-    /* 只要有持仓就摆出这张卡：自动没匹配到时也得留个入口手动加 */
-    const fundsHtml = !held().length ? ""
-      : '<div class="card qfunds">' +
+    const fundsHtml = !held().length ? '<div class="ql-empty">暂无持仓，买入记账后可在这里关联。</div>'
+      : '<div>' +
           /* 标题和列名挤在同一行：省掉一整行高度，标签还正好压在自己那列上面 */
           '<div class="qf-h' + (relFunds.length ? " hascols" : "") + '">' +
             '<div class="qf-ht">' +
-              '<span>\u6211\u6301\u6709\u7684\u76f8\u5173\u8d44\u4ea7</span>' +
+              '<span>'+(relFunds.length?"名称":"我持有的相关资产")+'</span>' +
               '<button class="qf-add" id="qfAdd" aria-label="\u6dfb\u52a0\u76f8\u5173\u8d44\u4ea7">' +
                 '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" ' +
                 'stroke-width="1.5"><circle cx="10" cy="10" r="8.1"/>' +
@@ -4047,7 +5086,7 @@
               ? "<div>\u5355\u65e5</div><div>\u6301\u6709\u5e02\u503c</div><div>\u6536\u76ca</div>"
               : "") +
           "</div>" +
-          (relFunds.length ? "" : '<div class="empty" style="padding:12px 0 8px">\u8fd8\u6ca1\u5339\u914d\u5230\u76f8\u5173\u57fa\u91d1\uff0c\u70b9\u53f3\u4e0a\u89d2 + \u624b\u52a8\u52a0\u5165</div>') +
+          (relFunds.length ? "" : '<div class="ql-empty">暂无匹配的持仓，点上方 ＋ 手动关联。</div>') +
           (relFunds.length
             ? /* 第一格是名称，标题行已经把四列说清楚了 */
               relFunds.map((h) => {
@@ -4072,6 +5111,7 @@
               '<span id="qPct">' + sign(c0.pct, 2) + (c0.pct == null ? "" : "%") + "</span>" +
               '<span id="qChg">' + sign(c0.chg, dp) + "</span>" +
             "</div>" +
+            '<button type="button" id="qWatch" class="ql-watch">＋ 加自选</button>' +
           "</div>" +
           '<div class="qh-r">' +
             qcell("\u4eca\u5f00", nf(c0.open), "qOpen") +
@@ -4112,7 +5152,8 @@
         '<div class="qread" id="qRead"></div>' +
         '<div class="qmsg" id="qMsg"></div>' +
       "</div>" +
-      fundsHtml;
+      quoteLinkPanel(fundsHtml);
+    bindQuoteLinks(q,name);
 
     /* 容器窄（内置预览面板 / 小屏手机）时缩一档 —— 按容器宽度判断，不按视口：
        预览面板是「视口宽、容器窄」，media query 根本不触发 */
@@ -4252,7 +5293,9 @@
       const oldView = $("view");
       const ghost = oldView && oldView.firstChild ? captureGhost() : null;
 
-      S.qCode = seq[next];
+      if(S.qTrail?.length && S.qTrail[S.qTrail.length-1].q===seq[next]){returnToIndex();return true;}
+      S.qCode = seq[next];S.qShelf=null;
+      clearTimeout(S.qTimer);S.qTimer=null;
       S.qTrend = null;
       S.qFive = null;                    // 五日是另一只标的的数据，跟着一起清
       S.qKl = { day: null, week: null, month: null };
@@ -4335,7 +5378,7 @@
        正是「null (reading offsetWidth)」那类错误的温床。 */
     const gen = (S.qGen = (S.qGen || 0) + 1);
     const boot = async () => {
-      const tt = await loadTrend(q).catch(() => null);
+      const tt = await loadDisplayTrend(q).catch(() => null);
       if (S.qGen !== gen) return;                            // 已经换代，作废
       if (S.page !== "quote" || S.qCode !== q) return;        // 已经切走就别再画
       if (!tt) {
@@ -4503,19 +5546,30 @@
       out + "</svg>";
   }
 
+  function paintMultiPrices() {
+    document.querySelectorAll(".mg-item[data-q]").forEach(el=>{
+      const v=watchView(el.dataset.q),col=watchTone(v.pct);
+      updateWatchNote(el,v);
+      for(const [key,text] of [["px",v.err?"—":v.price.toFixed(v.dp)],["pct",listPct(v.pct)],
+          ["chg",v.chg==null?"—":(v.chg>0?"+":"")+v.chg.toFixed(v.dp)]]) {
+        const span=el.querySelector(".mg-"+key);
+        if(span){span.textContent=text;span.style.color=col;}
+      }
+    });
+  }
   function renderMultiPage() {
     const list = watchList();
     const mode = S.mMode || "minute";
 
     const rows = list.map((it, i) => {
-      const w = S.wq[it.q] || {};
+      const w = watchView(it.q);
       const ok = w && !w.err;
       const dp = ok && w.dp != null ? w.dp : 2;
       const col = watchTone(ok ? w.pct : null);
       const nm = (ok && w.name) || it.label || it.q;
       return '<div class="mg-item" data-q="' + esc(it.q) + '" data-i="' + i + '">' +
         '<div class="mg-hd">' +
-          '<div class="mg-nm"><b>' + esc(nm) + '</b><span>' + esc(watchCodeLabel(it.q)) + "</span></div>" +
+          '<div class="mg-nm"><b>' + esc(nm) + '</b><span>' + esc(watchCodeLabel(it.q)) + "</span>"+watchNoteHtml(w)+"</div>" +
           '<div class="mg-vals">' +
             '<span class="mg-px" style="color:' + col + '">' +
               (ok && w.price != null ? Number(w.price).toFixed(dp) : "\u2014") + "</span>" +
@@ -4555,7 +5609,7 @@
     document.querySelectorAll(".mg-item[data-q]").forEach((el) => {
       el.classList.add("tapable");
       el.onclick = () => {
-        S.qCode = el.dataset.q;
+        S.qCode = el.dataset.q;S.qShelf=null;S.qTrail=[];
         S.qTrend = null;
         /* 五日也必须清 —— 它缓存的是「上一只标的」的五日分时。
            不清的话点「五日」时 `!S.qFive` 为假，直接把上一只的图贴过来
@@ -4589,9 +5643,9 @@
         let html = "";
         try {
           if (mode === "minute") {
-            const t = await loadTrend(it.q);
+            const t = await loadDisplayTrend(it.q);
             if (t && t.pts && t.pts.length > 1) {
-              const sl = trendSlots(it.q, t.pts);
+              const sl = trendSlots(it.q, t.pts, t.date);
               html = mgLine(t.pts, t.preClose, sl) + mgAxis(t.pts, sl);
             }
           } else {
@@ -4612,10 +5666,10 @@
     const repaint = () => Promise.all(list.map(async (it, i) => {
       if (S.mGen !== gen || S.page !== "multi" || S.mMode !== "minute") return;
       try {
-        const t = await loadTrend(it.q);
+        const t = await loadDisplayTrend(it.q);
         if (!t || !t.pts || t.pts.length < 2) return;
         if (S.mGen !== gen || S.page !== "multi") return;
-        const sl = trendSlots(it.q, t.pts);
+        const sl = trendSlots(it.q, t.pts, t.date);
         const html = mgLine(t.pts, t.preClose, sl) + mgAxis(t.pts, sl);
         if (!html) return;
         S.mCache["minute|" + it.q] = html;      // 缓存也换掉，下次进来不会是旧线
@@ -4633,27 +5687,18 @@
         S.mTimer = null;
         return;
       }
-      const got = await loadQuotes(list.map((x) => x.q)).catch(() => null);
-      if (!got || S.mGen !== gen || S.page !== "multi") return;
-      list.forEach((it, i) => {
-        const w = got[it.q];
-        if (!w || w.err) return;
-        const el = document.querySelector('.mg-item[data-i="' + i + '"]');
-        if (!el) return;
-        const dp = w.dp != null ? w.dp : 2;
-        const col = watchTone(w.pct);
-        const px = el.querySelector(".mg-px"), pc = el.querySelector(".mg-pct"), cg = el.querySelector(".mg-chg");
-        if (px && w.price != null) { px.textContent = Number(w.price).toFixed(dp); px.style.color = col; }
-        if (pc && w.pct != null) { pc.textContent = (w.pct > 0 ? "+" : "") + w.pct.toFixed(2) + "%"; pc.style.color = col; }
-        if (cg && w.chg != null) { cg.textContent = (w.chg > 0 ? "+" : "") + w.chg.toFixed(dp); cg.style.color = col; }
-      });
+      if(!watchActive(watchState()))return;
+      await refreshWatch(true);
+      if(S.mGen!==gen||S.page!=="multi")return;
       /* 数字动 6 轮（30 秒）重画一次折线 —— 每秒都重拉分时太费，30 秒的「实时感」已经够 */
       mTick++;
       if (mTick % 6 === 0) repaint();
     }, 5000);
   }
 
-  function goQuote(q) {
+  function goQuote(q,trail=[]) {
+    S.qShelf=null;S.qTrail=trail;
+    clearTimeout(S.qTimer);S.qTimer=null;
     S.qCode = q;
     S.qTrend = null;
     /* 每次从自选进来都回到分时，并清掉上一只的 K 线 **和五日** 缓存 ——
@@ -4673,10 +5718,10 @@
     const list = watchList();
     const edit = !!S.wedit;
     const items = list.map((it, i) => {
-      const q = S.wq[it.q];
+      const q = watchView(it.q);
       const ok = !!(q && !q.err);
       return {
-        i: i, it: it,
+        i: i, it: it, note:watchNoteHtml(q),
         name: (q && q.name) || it.label || it.q,
         code: watchCodeLabel(it.q),
         price: ok ? Number(q.price) : null,
@@ -4696,7 +5741,7 @@
       const col = watchTone(x.pct);
       rows += '<div class="wt-row" data-k="' + esc(x.it.q) + '">' +
         (edit ? '<span class="wt-grip">\u22ee\u22ee</span>' : "") +
-        '<div class="wt-nm"><b>' + esc(x.name) + '</b><span>' + esc(x.code) + '</span></div>' +
+        '<div class="wt-nm"><b>' + esc(x.name) + '</b><span>' + esc(x.code) + '</span>'+x.note+'</div>' +
         '<div class="wt-px" style="color:' + col + '">' + pxTxt(x) + '</div>' +
         '<div class="wt-pct" data-trend="' + (x.pct>0?"up":x.pct<0?"down":"") + '" style="color:' + col + '">' + pctTxt(x.pct) + '</div>' +
         (edit
@@ -4728,14 +5773,13 @@
       headCardsHtml() +
       (list.length
         ? (edit ? '<div class="mini-note" style="margin:2px 0 8px">按住 \u22ee\u22ee 拖动排序</div>' : "") +
-        '<div class="card wtcard"><div class="ink-hline"><strong>我的自选 <em>'+list.length+'</em></strong></div>' + head +
+        '<div class="card wtcard"><div class="ink-hline"><strong>我的自选 <em>'+list.length+'</em></strong></div><div id="wMsg" role="status" hidden></div>' + head +
           '<div class="wt-body' + (edit ? " edit" : "") + '" id="wtBody">' + rows + '</div></div>'
         : '<div class="card wtcard"><div class="empty" style="padding:30px 0">还没有自选' +
           '<br>点右上角搜索图标添加</div></div>') +
       '<div class="mini-note" style="margin-top:10px">只显示行情，不进持仓、不影响配置和目标。</div>';
 
-    const upd = $("wUpd");
-    if (upd) upd.innerHTML = liveHtml();
+    paintWatchStatus();
     startWatchTicker();
 
     const gbtn = $("wGrid");
@@ -4833,7 +5877,7 @@
     setTimeout(() => { try { $("wCode").focus(); } catch (e) {} }, 120);
 
     const addQ = async (q, name) => {
-      if (watchList().some((x) => x.q === q)) { $("wErr").textContent = "已经在自选里了"; return; }
+      if (inWatch(q)) { $("wErr").textContent = "已经在自选里了"; return; }
       $("wAdd").disabled = true;
       $("wErr").textContent = "";
       try {
@@ -5816,6 +6860,8 @@
   /* ---------- 启动 ---------- */
   async function boot(user) {
     resetServiceChat();
+    saveWatchPrices(true);
+    watchBook=null;S.wq={};S.qPrev={};
     S.user = user || { id: "", name: "" };
     try {
       /* 会话在上层（start / 登录成功）已经拿过一次，这里不再多打一个来回；
@@ -6128,13 +7174,15 @@
   }
 
   function render() {
+    stopMemberFeed();
     if (tabOrder().indexOf(S.tab) < 0) S.tab = "holdings";   // 旧版本存的 tab（比如已下线的「趋势」）自动回落到持仓
 
     /* 这一屏和上一屏是不是同一页：同页重绘不滚回顶部，也不做滑动过渡 */
     if ((!S.page && !S.detailCode) || S.page === "chat") S.chatReturn = null;
     if(!S.page&&!S.detailCode){S.weekThread=null;S.chatFromWeek=false;S.weekFocus=false;}
-    if (!S.page && S.tab !== "alerts") S.inboxFilter = "all";
+    if (!S.page && S.tab !== "alerts") { S.inboxFilter = "all"; S.inboxOpen = {}; }
     if (!S.page) S.reviewFromInbox = false;
+    if (S.page !== "cfgTargets") S.cfgFromManage = false;
     if (!S.page) { S.settingsGroup = ""; S.settingsQuery = ""; S.directManage = false; }
     const rk = [S.tab, S.page || "", S.detailCode || "", S.page === "settings" ? S.settingsGroup || "" : ""].join("|");
     const prevRk = S._rk || "";
@@ -6186,6 +7234,7 @@
       S.mTimer = null;
     }
     /* 离开行情详情页就停掉分时刷新，不然它在后台还每 3 秒打一次接口 */
+    if (S.page !== "quote" && !S.detailCode) { S.qShelf=null;S.qTrail=[]; }
     if (S.page !== "quote" && S.qTimer) {
       clearInterval(S.qTimer);
       S.qTimer = null;
@@ -6210,11 +7259,10 @@
     if (!(S.page === "config" && !S.detailCode)) S.cfgTier = null;
     if (!S.detailCode) S.detailFrom = null;
 
-    if (S.page !== "notice") S.noticeCode = "";
+    if (S.page !== "notice") { S.noticeCode = ""; S.noticeId = ""; }
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === S.tab));
     /* 只有四个主 tab 显示底部导航；进详情页 / 子页面就收起来，回来再出现 */
-    /* 编辑持仓不是独立页，但顶栏也要给返回箭头 —— 否则页面里只挂一个「退出」按钮很别扭 */
-    const isSub = !!(S.detailCode || S.page || S.editMode);
+    const isSub = !!(S.detailCode || S.page);
     /* 详情页头部已经是白卡，顶栏不再跟着压深 —— 回到默认橙色，
        和持仓 / 自选那些页面一样，橙顶栏 + 白卡内容 */
     if ($("topbar")) $("topbar").classList.remove("hero-dark");
@@ -6227,14 +7275,13 @@
       $("findHold").onclick = findHolding;
       $("hAi").onclick = () => openAiTrade();
     }
-    const inkPage = isSub ? (S.page || (S.detailCode ? "detail" : "edit")) : S.tab;
+    const inkPage = isSub ? (S.page || "detail") : S.tab;
     $("view").dataset.ink = inkPage;
     $("view").classList.toggle("ink-secondary",isSub && inkPage !== "quote" && inkPage !== "settings");
     $("topbar").dataset.ink = inkPage;
     $("topbar").classList.toggle("ink-primary",!isSub);
     const titles = { holdings: "持仓", watch: "自选", config: "配置", alerts: "信息", me: "我的", detail: "基金详情" };
-    $("pageTitle").textContent = S.editMode ? "编辑持仓"
-      : S.page === "tx" ? "交易流水"
+    $("pageTitle").textContent = S.page === "tx" ? "交易流水"
       : S.page === "txedit" ? "编辑流水"
       : S.page === "fundtx" ? "交易记录"
       : S.page === "funddaily" ? "每日收益"
@@ -6255,7 +7302,8 @@
       : S.page === "addcfg" ? "加仓线"
       : S.page === "tabs" ? "底部导航"
       : S.page === "config" ? "配置"
-      : S.page === "cfgTargets" ? "修改比例"
+      : S.page === "cfgTargets" ? (S.cfgFromManage ? "目标比例" : "修改比例")
+      : S.page === "holdArchive" ? "持仓档案"
       : S.page === "catmenu" ? "指数分类"
       : S.page === "catedit" ? "编辑分类"
       : S.page === "catord" ? "分类排序"
@@ -6263,7 +7311,7 @@
       : S.page === "quote" ? "行情走势"
 
       : S.page === "ai" ? "AI 记账"
-      : S.page === "notice" ? "通知详情"
+      : S.page === "notice" ? (String(S.noticeCode).toUpperCase()==="RECAP"?"组合复盘":"通知详情")
       : S.page === "msgdetail" ? "消息详情"
       : (S.detailCode ? "基金详情" : (titles[S.tab] || "持仓管家"));
     /* 行情页标题换成「名称 / 代码」两行居中，原来的「行情走势」四个字让位 */
@@ -6300,6 +7348,7 @@
     else if (S.page === "addcfg") renderAddCfgPage();
     else if (S.page === "tabs") renderTabOrder();
     else if (S.page === "cfgTargets") renderTargetsEditPage();
+    else if (S.page === "holdArchive") renderHoldArchive();
     else if (S.page === "catmenu") renderCatMenuPage();
     else if (S.page === "catedit") renderCatEditPage();
     else if (S.page === "catord") renderCatOrderPage();
@@ -6468,9 +7517,9 @@
       { re: /科技|互联网|半导体|消费|医疗|医药/, key: "全球行业" }
     ] }
   };
-  function subOf(h) {
+  function subOf(h, parent) {
     if (!h || h.kind === "cash") return null;
-    const r = SUB_RULES[h.category || allocKey(h)];
+    const r = SUB_RULES[parent];
     if (!r) return null;
     const nm = String(h.name || "");
     for (let i = 0; i < r.rules.length; i++) if (r.rules[i].re.test(nm)) return r.rules[i].key;
@@ -6498,15 +7547,39 @@
       .reduce((a, h) => a + (Number(h.shares) || 0) * (Number(h.nav) || 0), 0);
   }
 
+  // 手动指派用完整分类键，自动细分用配置表已合并的成员。留空时整类共用一个目标，
+  // 详情的实际占比、差额和跳转也必须用同一行。明确填写的 0% 不能回退到大类。
+  function fundAllocRow(h, groups) {
+    const key = allocKey(h), parent = catParent(key);
+    const g = groups.find((x) => x.key === parent);
+    if (!g) return null;
+    const k = key !== parent ? g.kids.find((x) => x.key === key)
+      : g.kids.find((x) => x.codes.includes(h.code)) ||
+        (h.status !== "持有" && g.kids.find((x) => x.label === subOf(h, parent)));
+    if (k && k.tgt != null) return k;
+    return k && !(g.tgt > 0) ? k : g;
+  }
+
+  // 提示、保存和复盘按相同的百分比显示精度核对细分合计。
+  const splitMatches = (sum, target) => Math.abs(sum - target) < 0.005;
+
+  // 复盘只能择一层级。目标合计相符且持仓都有明确归属时，才拆开可选子类。
+  function canSplitTargets(g) {
+    if (!g.kids.length || g.kids.some((k) => k.tgt == null && k.mv > 0)) return false;
+    const total = g.kids.reduce((s, k) => s + (Number(k.tgt) || 0), 0);
+    const mv = g.kids.reduce((s, k) => s + k.mv, 0);
+    return splitMatches(total, g.tgt) && Math.abs(mv - g.mv) < 0.005;
+  }
+
   /* 一只基金在配置里的位置：大类、子类，以及这个子类现在的占比 / 目标 / 差额。
      标普500、纳指100 这种同一个子类下有多只基金（不同公司发的），
      它们共用同一行配置 —— 所以这里看的是「子类合计」，不是单只。 */
   function fundAllocInfo(h) {
     if (!h || h.kind === "cash" || String(h.code) === "CASH") return null;
-    const key = allocKey(h);
     const d = allocData(activeTierKey());
-    const grp = d.groups.find((g) => g.key === key || g.kids.some((k) => k.key === key));
-    const leaf = d.leaves.find((x) => x.key === key) || (grp && grp.kids.find((k) => k.key === key));
+    const leaf = fundAllocRow(h, d.groups);
+    const key = leaf ? leaf.key : allocKey(h);
+    const grp = leaf && d.groups.find((g) => g.key === leaf.parent);
     const tgt = leaf ? Number(leaf.tgt) || 0 : 0;
     const mv = leaf ? Number(leaf.mv) || 0 : 0;
     const cur = d.pctOf(mv);
@@ -6600,10 +7673,10 @@
     await savePrefs(Object.assign({}, S.prefs, { catOrder: o }));
   }
 
-  function allocData(tierKey) {
-    const t = totals();
-    const tot = Number(t.value) || 0;
-    const targets = tierTargets(tierKey || activeTierKey());
+  // 持仓列表只构建一次分类表，不逐只计算所有分类的收益与再平衡金额。
+  function allocGroups(tierKey) {
+    tierKey = tierKey || activeTierKey();
+    const targets = tierTargets(tierKey), splits = subTgts(tierKey);
     const mv = {};
     /* 除了金额，还记下每个分类包含哪些基金 —— 市值下面那行「今日 ±X」要按代码算，
        光有金额反推不出分类里是哪几只 */
@@ -6613,7 +7686,6 @@
       mv[k] = (mv[k] || 0) + val(h);
       (codesOf[k] = codesOf[k] || []).push(h.code);
     });
-    const pctOf = (v) => (tot > 0 ? v / tot * 100 : 0);
     const tgtOf = (k) => Number(targets[k]) || 0;
 
     const groups = [];
@@ -6627,12 +7699,12 @@
        手动指派过的基金，allocKey 直接返回子类 key，所以不会掉进「自动细分」那一桶。
        用户自建的子类名撞上自动细分的名字时，key 相同 → 合并成一行，这正是想要的。 */
     allocTree(cfg).forEach((g) => {
-      const builtin = g.kids ? g.kids.map((c) => ({ key: c.key, label: c.label, tgt: tgtOf(c.key) })) : [];
+      const builtin = g.kids || [];
       const user = ((cfg.kids || {})[g.key] || []).map((k) => ({ key: k.key, label: k.label, user: true }));
       const autoMv = {}, autoCodes = {};
       held().forEach((h) => {
         if (g.custom || allocKey(h) !== g.key) return;            // 已经指到某个子类的，不算进自动细分
-        const n = subOf(h);
+        const n = subOf(h, g.key);
         if (n) {
           autoMv[n] = (autoMv[n] || 0) + val(h);
           (autoCodes[n] = autoCodes[n] || []).push(h.code);
@@ -6643,45 +7715,50 @@
       const map = {};
       const add = (k) => {
         if (!map[k.key]) map[k.key] = { key: k.key, label: k.label };
-        if (k.tgt !== undefined) map[k.key].tgt = k.tgt;
         if (k.auto) map[k.key].auto = true;
         if (k.user) map[k.key].user = true;
       };
       builtin.forEach(add);
       user.forEach(add);
       Object.keys(autoMv).forEach((n) => add({ key: g.key + "·" + n, label: n, auto: true }));
-      if ((mv[extraKey] || 0) > 0.005) add({ key: extraKey, label: "其他", tgt: 0 });
+      if ((mv[extraKey] || 0) > 0.005 || (builtin.length && tgtOf(extraKey) > 0)) add({ key: extraKey, label: "其他" });
 
-      const saved = subTgts(tierKey || activeTierKey())[g.key] || {};
+      const saved = splits[g.key] || {};
+      // 减仓后只剩一个自动细分，也保留已设比例和其余有效拆分，避免再次保存时丢失。
+      if (!builtin.length && !g.custom) {
+        subCandidates(g.key).forEach((c) => {
+          if (saved[c.label] != null) add({ key: c.key, label: c.label, auto: true });
+        });
+      }
       const kids = Object.keys(map).map((k) => {
         const d = map[k];
         /* 有内置子类的大类（美股 / A股 / 债券）：自建子类也是正式成员，目标存在 targets 里、算进 100%；
            没有内置子类的大类（日股 / 港股 / 黄金 / 全球）：子类是可选拆分，目标存在 subTargets 里 */
         const extra = !builtin.length;
-        let tgt = d.user && !extra ? tgtOf(k) : d.tgt;
-        if (extra) tgt = (saved[d.label] == null) ? null : Number(saved[d.label]) || 0;
+        const tgt = extra ? (saved[d.label] == null ? null : Number(saved[d.label]) || 0) : tgtOf(k);
         return {
           key: k, label: d.label,
           mv: (mv[k] || 0) + (autoMv[d.label] || 0),
           codes: (codesOf[k] || []).concat(autoCodes[d.label] || []),
-          tgt: tgt, auto: !!(d.auto || d.user), user: !!d.user, parent: g.key
+          tgt: tgt, splitTarget: extra && tgt != null,
+          auto: !!(d.auto || d.user), user: !!d.user, parent: g.key
         };
       });
       /* 子类顺序：手动拖过的优先，其余按内置/自建/自动的原有先后 */
       kids.sort((a, b) => ordIdx(ord.kids[g.key], a.key) - ordIdx(ord.kids[g.key], b.key));
       const liveN = kids.filter((k) => k.mv > 0.005).length;
       // 空的自建子类也要能归类、排序和填目标，配置展示仍只列实际持仓。
-      if (builtin.length || liveN >= 2 || user.length) {
+      if (builtin.length || liveN >= 2 || user.length || kids.some((k) => k.tgt != null)) {
         /* 加上「直接指到大类本身」的那部分，免得钱在配置页凭空消失 */
         // 自动拆分的基金原本已计入大类，不能再叠加一次。
         const gmv = (mv[g.key] || 0) + kids.reduce((a, k) => a + (mv[k.key] || 0), 0);
         const own = Number(targets[g.key]) || 0;
         groups.push({
-          key: g.key, label: g.label, isGroup: true, kids: kids,
+          key: g.key, label: g.label, isGroup: true, fixedKids: !!builtin.length, kids: kids,
           mv: gmv,
           codes: kids.reduce((a, k) => a.concat(codesOf[k.key] || []), codesOf[g.key] || []),
-          /* 大类自己的目标优先（日股 10%）；没设过就按子类相加（美股 / A股 / 债券） */
-          tgt: own > 0 ? own : kids.reduce((a, k) => a + (Number(k.tgt) || 0), 0),
+          /* 美股 / A股 / 债券按子类相加，可选细分只拆分本类已有目标。 */
+          tgt: builtin.length ? kids.reduce((a, k) => a + (Number(k.tgt) || 0), 0) : own,
           keys: [g.key].concat(kids.map((k) => k.key))
         });
       } else {
@@ -6708,6 +7785,13 @@
       });
     }
 
+    return { groups, targets };
+  }
+
+  function allocData(tierKey) {
+    const tot = Number(totals().value) || 0;
+    const pctOf = (v) => (tot > 0 ? v / tot * 100 : 0);
+    const { groups, targets } = allocGroups(tierKey);
     /* 市值下面那行「今日 ±X」：和持仓页同一口径 —— 每只按自己的最新净值日累加，
        只有整类的基金都落在同一天，才敢写「今日」两个字。
        dayPnlOf 是 lastDayPnl() 的产物，持仓页那份是那个函数里的局部变量，这里拿不到，
@@ -6759,7 +7843,7 @@
     groups.forEach((g) => {
       /* 写死子类的（美股 / A股 / 债券）按子类算；自动细分的还是按大类算 ——
          细分的目标是可选的拆分，不能拿它去算「待补 / 待减」，否则没设比例时全是窟窿 */
-      if (ALLOC_TREE.some((x) => x.key === g.key && x.kids)) g.kids.forEach((k) => leaves.push(k));
+      if (g.fixedKids) g.kids.forEach((k) => leaves.push(k));
       else leaves.push({ key: g.key, label: g.label, mv: g.mv, tgt: g.tgt });
     });
 
@@ -6927,7 +8011,8 @@
        opt.parent ：子类行，记住属于哪个大类，折叠时整批隐藏 */
     const cfgRow = (label, cls, cur, tgt, dev, amt, unset, code, attrName, attrKey, opt) => {
       opt = opt || {};
-      const st = unset ? { t: "未设", bg: "#F1F3F6", fg: "#8A93A0" } : cfgState(dev);
+      const inherited = unset && tgt > 0;
+      const st = unset ? { t: inherited ? "随大类" : "未设", bg: "#F1F3F6", fg: "#8A93A0" } : cfgState(dev);
       const a = Number(amt) || 0;
       /* 有市值却没目标的格子，金额那格不显示「超出 X」——
          那样它混在正常行里看不出是缺配置，还会悄悄推高「待减仓」。
@@ -6935,9 +8020,9 @@
       const isOther = label === "其他（未归类）";
       /* 大类行不给这个提示（有子类的话看子类就够，两行都提示反而吵）。
          自动细分（日股→日本主动 这种）没设目标是正常的，不催；用户自己建的子类要催。 */
-      const noTgt = !isOther && !opt.foldKey && !(Number(tgt) > 0) &&
+      const noTgt = !isOther && !opt.foldKey && !opt.splitTarget && !(Number(tgt) > 0) &&
         (Number(opt.mv) || 0) > 1 && (!unset || !!opt.user);
-      let amtTxt = "未设比例", amtCol = "var(--text3)", amtFix = "";
+      let amtTxt = inherited ? "—" : "未设比例", amtCol = "var(--text3)", amtFix = "";
       if (isOther) { amtTxt = "去归类 ›"; amtCol = "var(--blue)"; amtFix = "cat"; }
       else if (noTgt) { amtTxt = "去设目标 ›"; amtCol = "var(--blue)"; amtFix = "tgt"; }
       else if (!unset) {
@@ -6966,7 +8051,7 @@
           '<span class="cfg2-state"><span class="cfg2-chip" style="background:' + st.bg + ";color:" + st.fg + '">' + st.t + "</span>" +
           (opt.foldKey ? '<em class="cfg2-cnt">' + opt.kidCount + '</em>' : "") + "</span></div>" +
         '<div class="cfg2-v"><b>' + inkPercent(cur) + "</b><span>" +
-          (unset ? "—" : inkPercent(tgt)) + "</span></div>" +
+          (unset && !inherited ? "—" : inkPercent(tgt)) + "</span></div>" +
         /* 市值上下两行：金额 + 该类的**累计收益**（市值 − 成本），和持仓页「持有收益」同一口径。
            2026-12-01 用户要求：原来这里显示单日收益，改成累计 —— 配置页要看的是「这类到底赚了多少」 */
         '<div class="cfg2-mv"><b>' + (opt.mv == null ? "—" : money(opt.mv)) + "</b>" +
@@ -6997,13 +8082,8 @@
       const list = fundsIn(keys);
       return list.length === 1 ? list[0].code : "";
     };
-    /* 子类行同理：这个子类底下只有一只基金才给可点的入口。
-       先按「手动指派」找（allocKey 就是子类 key），找不到再按自动细分匹配 */
-    const soloKidCode = (k) => {
-      let list = held().filter((h) => !isCashRow(h) && allocKey(h) === k.key);
-      if (!list.length) list = held().filter((h) => !isCashRow(h) && allocKey(h) === k.parent && subOf(h) === k.label);
-      return list.length === 1 ? list[0].code : "";
-    };
+    // 归在同一细分的手动和自动持仓须一起判断是否只有一只。
+    const soloKidCode = (k) => k.codes.length === 1 ? k.codes[0] : "";
 
     const folds = cfgFoldSet();
     let html = "";
@@ -7011,8 +8091,8 @@
       if (g.mv < 0.005) return;                 // 没买过整组不显示
       const gc = pctOf(g.mv);
       const kids = g.kids.filter(heldLeaf);
-      /* 大类金额只累加「确实买了」的子类，否则会对不上下面列出来的行 */
-      const gAmt = g.kids.length && !catCfg().groups.includes(g.key)
+      /* 与再平衡一致：固定子类分别计偏离，可选细分不能将整类目标重复计入。 */
+      const gAmt = g.fixedKids
         ? kids.reduce((a2, k) => a2 + amountOf(k), 0)
         : amountOf(g);
       const folded = folds.has(g.key);
@@ -7024,13 +8104,13 @@
           mv: g.mv, cum: g.cum });
       kids.forEach((k) => {
         const c = pctOf(k.mv);
-        const unset = !!k.auto && k.tgt == null;
-        const kt = unset ? 0 : Number(k.tgt);
+        const unset = k.tgt == null;
+        const kt = unset ? g.tgt : Number(k.tgt);
         const code = soloKidCode(k);
         /* 子类行只展示，不可展开 —— 它下面只有一只基金，点开就是同一只 */
         html += cfgRow(k.label, "kid", c, kt, c - kt, unset ? 0 : amountOf(k),
           unset, code, "data-lk", k.key, { parent: g.key, folded: folded, mv: k.mv,
-          user: !!k.user, cum: k.cum });
+          user: !!k.user, splitTarget: k.splitTarget, cum: k.cum });
       });
     });
 
@@ -7148,7 +8228,8 @@
   }
 
   /* 「修改比例」：独立一页，不再用底部弹层（表单长，弹层里要滚半天） */
-  function openTargetsEditPage(tierKey) {
+  function openTargetsEditPage(tierKey, fromManage = false) {
+    S.cfgFromManage = fromManage;
     S.cfgEditTier = tierKey || activeTierKey();
     S.detailCode = null;
     S.page = "cfgTargets";
@@ -7460,13 +8541,10 @@
       } else {
         form += row(g.key, g.label, 0);
         const subs = kidsOf(g.key).map((k) => k.label);
-        /* 用户自己建的细分（只拆了「日经225」这种）也要能填比例 ——
-           否则建完子类还是看不到输入框；纯自动细分仍要求 ≥2 才拆。 */
-        const userKid = ((catCfg().kids || {})[g.key] || []).length > 0;
-        if (subs.length >= 2 || (subs.length >= 1 && userKid)) {
+        // allocGroups 已处理自动拆分、已保存的单一细分和自建子类。
+        if (subs.length) {
           const st = subsNow[g.key] || {};
-          form += '<div class="tgsub">细分（可留空；填了就合计等于 ' +
-            (Number(targets[g.key]) || 0).toFixed(1) + '%）</div>';
+          form += '<div class="tgsub" data-group="' + esc(g.key) + '"></div>';
           subs.forEach((n) => {
             form += '<div class="tgedit kid2"><span class="k">' + esc(n) + "</span>" +
               '<input class="ts num" data-g="' + esc(g.key) + '" data-s="' + esc(n) +
@@ -7478,9 +8556,13 @@
       }
     });
 
-    $("view").innerHTML =
+    const stages = S.cfgFromManage ? '<div class="seg lg hm-stages" aria-label="配置阶段">' +
+      TARGET_TIERS.map(t => '<button type="button" data-stage="' + t.key + '" aria-pressed="' + (key === t.key) +
+        '" class="' + (key === t.key ? "on" : "") + '">' + t.label + '</button>').join("") + '</div>' : "";
+    $("view").innerHTML = stages +
       '<div class="mini-note" style="margin:0 0 10px">正在改<b>' + tier.label + "</b>（" + tier.range +
-      "）的目标。美股、A股和债券的比例由子类相加。" +
+      "）的目标。" + (key === activeTierKey() ? "" : "当前持仓使用" + tierOf(activeTierKey()).label + "，本次修改仅影响" + tier.label + "。") +
+      "美股、A股和债券的比例由子类相加。" +
       "自建大类和日股、港股、黄金、全球可以填写大类比例，再拆分到子类（留空就是整类算一起）。现在合计 <b id=\"tgSum\">0</b>%（不是 100% 也行，保存时按比例折算成 100%）。</div>" +
       '<div class="card tgcard">' + form + "</div>" +
       '<div class="err" id="tgErr"></div>' +
@@ -7488,15 +8570,59 @@
       '<button class="btn btn-ghost btn-block" id="tgReset" style="margin-top:8px">恢复这一档的默认比例</button>';
 
     const inputs = document.querySelectorAll("#view .ti");
+    const subInputs = [...document.querySelectorAll("#view .ts")];
+    const hints = document.querySelectorAll("#view .tgsub");
     const sumNow = () => {
       let sum = 0;
-      inputs.forEach((el) => { sum += Number(el.value) || 0; });
+      const values = new Map();
+      inputs.forEach((el) => {
+        const n = Number(el.value) || 0;
+        values.set(el.dataset.k, n);
+        sum += n;
+      });
+      hints.forEach((el) => {
+        const g = el.dataset.group, total = values.get(g);
+        const filled = subInputs.filter((e) => e.dataset.g === g && e.value.trim());
+        const part = filled.reduce((a, e) => a + (Number(e.value) || 0), 0);
+        el.textContent = "细分留空随大类 · " + (filled.length ? "已分 " + inkPercent(part) + " / " : "可分 ") + inkPercent(total);
+        el.style.color = filled.length && !splitMatches(part, total) ? "var(--up)" : "";
+      });
+      $("tgErr").textContent = "";
       const el = $("tgSum");
       if (el) el.textContent = sum.toFixed(1);
       return sum;
     };
-    inputs.forEach((el) => { el.oninput = sumNow; });
+    const fields = [...inputs, ...subInputs];
+    $("view").querySelectorAll(".hm-stages button").forEach(btn => {
+      btn.onclick = () => {
+        if (btn.dataset.stage === key || $("tgSave").disabled) return;
+        if (fields.some(el => el.value !== el.defaultValue) && !confirm("尚未保存修改，放弃改动并切换阶段？")) return;
+        S.cfgEditTier = btn.dataset.stage;
+        render();
+      };
+    });
+    fields.forEach((el) => { el.oninput = sumNow; });
     sumNow();
+
+    // 保存与重置共用同一条失败回退路径，避免把失败的写入当成有效设置。
+    const saveTargets = async (targetTiers, subTargets) => {
+      const save = $("tgSave"), reset = $("tgReset"), error = $("tgErr");
+      if (save.disabled) return false;
+      const before = S.prefs, next = Object.assign({}, before, { targetTiers, subTargets });
+      save.disabled = reset.disabled = true;
+      fields.forEach((el) => { el.disabled = true; });
+      try {
+        await savePrefs(next);
+        return $("tgSave") === save;
+      } catch (e) {
+        if (S.prefs === next) S.prefs = before;
+        error.textContent = "保存失败，请检查网络后重试。";
+        return false;
+      } finally {
+        save.disabled = reset.disabled = false;
+        fields.forEach((el) => { el.disabled = false; });
+      }
+    };
 
     $("tgReset").onclick = async () => {
       if (!confirm("把「" + tier.label + "」的目标比例恢复成默认值？你改过的会被覆盖。")) return;
@@ -7504,22 +8630,38 @@
       delete tiers[key];
       const allSubs = Object.assign({}, (S.prefs && S.prefs.subTargets) || {});
       delete allSubs[key];
-      await savePrefs(Object.assign({}, S.prefs, { targetTiers: tiers, subTargets: allSubs }));
+      if (!await saveTargets(tiers, allSubs)) return;
       render();
       flash("已恢复默认比例");
     };
 
     $("tgSave").onclick = async () => {
+      if (fields.some((el) => !Number.isFinite(Number(el.value)) || Number(el.value) < 0)) {
+        $("tgErr").textContent = "比例请填写有效的非负数字，细分可以留空。";
+        return;
+      }
       const next = {};
       inputs.forEach((el) => { next[el.dataset.k] = Number(el.value) || 0; });
       const sum = Object.values(next).reduce((a, b) => a + b, 0);
-      if (Object.keys(next).some((k) => next[k] < 0)) {
-        $("tgErr").textContent = "比例不能填负数";
-        return;
-      }
-      if (!(sum > 0)) {
+      if (!Number.isFinite(sum) || !(sum > 0)) {
         $("tgErr").textContent = "至少要填一个大于 0 的比例";
         return;
+      }
+      // 先按原始输入核对，不能让缩放和舍入掩盖细分不等于大类的错误。
+      const subsNext = {};
+      subInputs.forEach((el) => {
+        if (!el.value.trim()) return;
+        const g = el.dataset.g;
+        if (!subsNext[g]) subsNext[g] = {};
+        subsNext[g][el.dataset.s] = Number(el.value);
+      });
+      for (const [g, parts] of Object.entries(subsNext)) {
+        const part = Object.values(parts).reduce((a, b) => a + b, 0);
+        if (!splitMatches(part, next[g])) {
+          $("tgErr").textContent = "「" + g + "」的细分合计 " + inkPercent(part) +
+            "，应等于大类的 " + inkPercent(next[g]) + "。也可以全部留空，随大类计算。";
+          return;
+        }
       }
       /* 合计不等于 100 就按相对比例缩放到 100：
          填 35 / 30 / 30（95）存成 36.8 / 31.6 / 31.6，最后一项吃掉四舍五入的零头，
@@ -7537,37 +8679,25 @@
         });
         scaled = true;
       }
-      /* 细分：留空的就不存，等于「这类的比例不往下拆」 */
-      const subsNext = {};
-      document.querySelectorAll("#view .ts").forEach((el) => {
-        if (!String(el.value).trim()) return;
-        subsNext[el.dataset.g] = subsNext[el.dataset.g] || {};
-        subsNext[el.dataset.g][el.dataset.s] = Number(el.value) || 0;
-      });
-      /* 大类缩放了，它下面的细分得跟着缩，否则校验会报「细分合计对不上这一类的比例」 */
-      if (scaled) {
-        const k = 100 / sum;
-        Object.keys(subsNext).forEach((g) => {
-          Object.keys(subsNext[g]).forEach((n) => {
-            subsNext[g][n] = +(subsNext[g][n] * k).toFixed(1);
-          });
-        });
-      }
-      let subErr = "";
-      Object.keys(subsNext).forEach((g) => {
-        const s2 = Object.values(subsNext[g]).reduce((a, b) => a + b, 0);
-        const gt = Number(next[g]) || 0;
-        if (Math.abs(s2 - gt) > 0.5) {
-          subErr = "「" + g + "」的细分合计 " + s2.toFixed(1) + "%，要等于这类的 " + gt.toFixed(1) + "%";
+      // 从已缩放的大类按累计份额取整，保证细分相加等于大类，明确填的零仍为零。
+      if (scaled) for (const [g, parts] of Object.entries(subsNext)) {
+        const sumParts = Object.values(parts).reduce((a, b) => a + b, 0);
+        if (!sumParts) continue;
+        let raw = 0, assigned = 0;
+        for (const name of Object.keys(parts)) {
+          raw += parts[name];
+          const units = Math.round(raw / sumParts * next[g] * 10);
+          parts[name] = (units - assigned) / 10;
+          assigned = units;
         }
-      });
-      if (subErr) { $("tgErr").textContent = subErr; return; }
+      }
       const tiers = Object.assign({}, (S.prefs && S.prefs.targetTiers) || {});
       tiers[key] = next;
       const allSubs = Object.assign({}, (S.prefs && S.prefs.subTargets) || {});
       allSubs[key] = subsNext;
-      await savePrefs(Object.assign({}, S.prefs, { targetTiers: tiers, subTargets: allSubs }));
-      S.page = null;
+      if (!await saveTargets(tiers, allSubs)) return;
+      S.cfgTier = S.cfgFromManage || key === activeTierKey() ? null : key;
+      S.page = S.cfgFromManage ? "settings" : S.cfgTier ? "config" : null;
       S.cfgEditTier = null;
       render();
       flash(scaled
@@ -7693,7 +8823,6 @@
   }
 
   function renderHoldings() {
-    if (S.editMode) return renderHoldingsEdit();
 
     // 灵活储蓄不是基金，不参与排序，也不出现在这张条形图里（它挪到「我的」页顶部显示）
     const funds = held().filter((h) => h.kind !== "cash");
@@ -7835,21 +8964,18 @@
        占比分母固定用全部持仓（不随筛选变），否则切到某个分类每只都接近 100%；
        推荐值取当前档位（按灵活储蓄余额自动选档）的目标比例 */
     const pctOf = (o) => (allVal > 0 ? (Number(o.val) || 0) / allVal * 100 : 0);
-    const tgtMap = tierTargets(activeTierKey());
+    const targetGroups = allocGroups(activeTierKey()).groups;
     const tgtOf = (o) => {
-      if (!o.h) return 0;
-      const key = allocKey(o.h), parent = catParent(key);
-      if (layout.groups.includes(parent) && key !== parent) {
-        const split = subTgts(activeTierKey())[parent] || {};
-        return Number(split[key.slice(parent.length + 1)]) || 0;
-      }
-      return Number(tgtMap[key]) || 0;
+      if (!o.h) return null;
+      const row = fundAllocRow(o.h, targetGroups);
+      if (!row || row.tgt == null) return null;
+      return row.tgt > 0 || row.splitTarget ? row.tgt : null;
     };
     const pctCell = (o) => {
       const tg = tgtOf(o);
       return '<div class="bar-pct">' +
         '<div class="bp-cur">' + inkPercent(pctOf(o)) + "</div>" +
-        (o.h ? '<div class="bp-tgt">' + (tg > 0 ? inkPercent(tg) : "—") + "</div>" : "") +
+        (o.h ? '<div class="bp-tgt">' + (tg != null ? inkPercent(tg) : "—") + "</div>" : "") +
         "</div>";
     };
 
@@ -8036,7 +9162,7 @@
       <div class="barhead"><div>资产名称</div>${sortButton("share","占比<br>目标")}${sortButton("value","持有市值<br>单日收益")}${sortButton("pnl","持有收益<br>收益率")}</div></div>`;
 
     /* 空账号：只给一张「开始使用」卡片，不要给一个空表格 + 一堆没意义的下钻。
-       判断要带上 holdings —— 只建了档（观望、还没有流水）时仍要能进「编辑表格」。 */
+       已有观望档案时仍保留持仓管理入口，便于查看持仓档案。 */
     const noData = !funds.length && !(S.txs || []).length && !(S.holdings || []).length;
     if (noData) {
       $("view").innerHTML =
@@ -8179,16 +9305,17 @@
         "<b>偏离幅度</b>　实际占比减目标占比，单位为百分点（pp）。相差不超过 1 个百分点算达标。例如目标 5%，实际 4% 到 6% 均达标。",
         "超出达标范围时，按实际与目标的完整差额计算偏离金额。正数表示超出，负数表示不足，绝对值小于 1 元显示横线。",
         "灵活储蓄不足 1 万元、满 1 万元但不足 10 万元、满 10 万元对应三个阶段。点页面底部的「修改比例」编辑目标。",
-        tip("budget"),tip("catedit"),tip("catord")
+        "持仓列表上行是单只资产的实际占比，下行是当前阶段的分类目标。多只基金共用同一目标。细分留空时随大类，填 0% 则按零目标。基金详情按目标所属分类合计市值和偏离。",
+        tip("budget"),tip("catedit"),tip("catord"),tip("manage"),tip("holdArchive")
       ]),
       section("自选、分时与 K 线",[
-        tip("addWatch"),tip("watch"),tip("head"),tip("multi"),
+      tip("addWatch"),tip("watch"),tip("quoteLinks"),tip("head"),tip("multi"),
         "<b>分时与五日</b>　按住图表移动游标，查看价格和时间。五日图各交易日分开，均价按日重算。",
         tip("kline")+" 例如前收 101、开盘 96、收盘 99，红色阳线表示收盘高于开盘，绿色收盘数字表示较前收下跌。",
         tip("market")
       ]),
       section("信息、提醒与通知",[
-        tip("news"),tip("alerts"),
+        tip("news"),tip("dailyRecap"),tip("alerts"),
         "<b>加仓</b>　当前回撤是最高收益率与当前收益率之差。触发线为基准回撤加基础阈值。买入后会更新基准回撤。",
         "<b>止盈</b>　站上止盈线后，根据盈利期间的最高收益率和分档回落幅度提醒。此时不再同时提示加仓。",
         tip("targets"),tip("addcfg"),"再平衡提醒在「信息」页查看，点开可核对配置偏离。",tip("pol")
@@ -8273,88 +9400,201 @@
     window.scrollTo({ top: 0 });
   }
 
-  /* 可编辑表格模式 */
-  function renderHoldingsEdit() {
-    const list = S.holdings.slice().sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-    const rows = list.map((h) => {
-      const d = S.draft[h.code] || {};
-      const v = (k, orig) => (d[k] === undefined ? orig : d[k]);
-      /* 这里只留「状态」：份额、成本是交易流水算出来的，净值是自动抓的，
-         手动改它们等于绕开账本，改完还会和流水对不上。 */
-      return '<div class="erow" data-code="' + esc(h.code) + '">' +
-        '<div class="ehead"><span class="ename">' + esc(h.name) + '</span>' +
-        '<span class="ecode">' + esc(h.code) + "</span>" +
-        '<select class="ei esel" data-f="status">' +
-        ["持有", "观望", "已清仓"].map((x) => '<option' + (v("status", h.status) === x ? " selected" : "") + ">" + x + "</option>").join("") +
-        "</select>" +
-        '<button class="edel" data-del="' + esc(h.code) + '" title="删除">✕</button></div>' +
-        "</div>";
-    }).join("");
-
-    $("view").innerHTML =
-      '<div class="card" style="padding:12px 14px;display:flex;align-items:center;gap:10px">' +
-      '<div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:600">编辑模式</div>' +
-      '<div class="mini-note" style="margin-top:2px">只改状态；份额、成本由流水决定</div></div>' +
-      "</div>" +
-      '<div class="card" style="margin-top:12px;padding:6px 14px">' + (rows || '<div class="empty">没有持仓</div>') + "</div>" +
-      '<div class="btn-row" style="margin-top:14px"><button class="btn btn-ghost" id="eReload">撤销改动</button>' +
-      '<button class="btn btn-primary" id="eSave">保存全部</button></div>';
-
-    // 输入即记录（不重渲染，避免输入焦点丢失）
-    document.querySelectorAll(".erow .ei").forEach((el) => {
-      const code = el.closest(".erow").dataset.code;
-      const f = el.dataset.f;
-      el.oninput = el.onchange = () => {
-        S.draft[code] = S.draft[code] || {};
-        S.draft[code][f] = el.value;
+  /* 持仓档案只列观望和已清仓记录，现金和持有中的资产没有清理入口。 */
+  function archivedHoldings() {
+    return S.holdings.filter(h => h.kind !== "cash" && h.code !== "CASH" &&
+      (h.status === "观望" || h.status === "已清仓"));
+  }
+  function openHoldArchive() {
+    S.detailCode = null;
+    S.page = "holdArchive";
+    render();
+  }
+  // 只有普通基金的空白观望档案可以清理。已清仓、现金、证券、未知或失真的数字均保留。
+  function archiveHistory(calendar) {
+    if (!Array.isArray(calendar)) return null;
+    const codes = new Set();
+    for (const day of calendar) {
+      if (day.detail == null) continue;
+      let detail = day.detail;
+      if (typeof detail === "string") {
+        try { detail = JSON.parse(detail); } catch (_) { return null; }
+      }
+      if (!Array.isArray(detail)) return null;
+      for (const x of detail) {
+        const code = Array.isArray(x) ? x[0] : x?.code;
+        if (code == null || !String(code).trim()) return null;
+        codes.add(String(code).trim());
+      }
+    }
+    return codes;
+  }
+  function archiveBlock(h, txs, plans, prefs, dividends, history) {
+    const code = h.code;
+    const zero = x => (typeof x === "string" || typeof x === "number") && String(x).trim() && Number(x) === 0;
+    if (h.status !== "观望" || h.kind !== "fund" || !/^\d{6}$/.test(code)) return "已保留";
+    if (!h.id || !accountKey() || String(h.owner_id) !== accountKey()) return "待核对";
+    if (![h.shares,h.cost,h.realized].every(zero) || h.first_buy_date || h.note ||
+        [h.prev_realized,h.high_rate,h.stop_peak,h.stop_stage].some(x => x != null && !zero(x))) return "有持仓记录";
+    const linked = rows => !Array.isArray(rows) || rows.some(x => !x || !x.code || String(x.code).trim() === code);
+    if (linked(txs)) return "有交易记录";
+    if (linked(plans)) return "有关联计划";
+    if (linked(dividends)) return "有分红记录";
+    if (prefs?.catCfg?.fund?.[code] || Object.values(prefs?.idxExtra || {}).some(a =>
+      !Array.isArray(a) || a.some(c => String(c).trim() === code)))
+      return "有关联设置";
+    if (!history) return "待核对";
+    if (history.has(code)) return "有收益记录";
+    return "";
+  }
+  function localArchiveBlock(h, history = archiveHistory(S.cal)) {
+    if (S.restorePending || restoringPack) return "恢复中";
+    return archiveBlock(h, S.txs, S.planRow ? S.planRow.value : [], S.prefs, S.divEvents || [], history);
+  }
+  let archiveBusy = false;
+  function confirmArchiveCleanup(h) {
+    if (archiveBusy || localArchiveBlock(h)) return;
+    const uid = accountKey(), original = {...h};
+    dataSheet("清理空白档案", '<p><b>' + esc(h.name || h.code) + '</b> · ' + esc(h.code) + '</p>' +
+      '<p>仅移除这份观望档案。先在本机备份并核对云端记录，核对失败会停止。请避免同时在其他设备记账。</p>' +
+      '<div class="btn-row">' + dcBtn("haCancel","取消") + dcBtn("haConfirm","确认清理",true) + '</div>');
+    $("haCancel").onclick = closeSheet;
+    const btn = $("haConfirm");
+    dcAction("haConfirm", async () => {
+      if (archiveBusy || !intakeActive(btn)) return;
+      archiveBusy = true;
+      btn.textContent = "核对中…";
+      let submitted = false;
+      const check = () => {
+        sameAccount(uid);
+        if (S.page !== "holdArchive" || !intakeActive(btn)) throw Error("已取消清理");
+        const rows = S.holdings.filter(x => x.code === original.code || x.id === original.id);
+        if (rows.length !== 1 || !sameRecord(original,rows[0]) || localArchiveBlock(rows[0]))
+          throw Error("档案已变化，请刷新后核对");
       };
-    });
-    document.querySelectorAll(".edel").forEach((b) => {
-      b.onclick = async () => {
-        const code = b.dataset.del;
-        const h = S.holdings.find((x) => x.code === code);
-        if (!h) return;
-        if (!confirm("删除「" + h.name + "」这条持仓？历史流水不受影响。")) return;
+      try {
+        check();
+        await prepareArchiveCleanup(uid, original, check);
+        check();
         try {
-          await Cloud.remove("holdings", h.id);
-          delete S.draft[code];
-          S.holdings = S.holdings.filter((x) => x.code !== code);
-          render();
-          flash("已删除");
-        } catch (e) { flash("删除失败：" + e.message); }
-      };
+          await Cloud.removeEmptyHolding(uid, original, () => {
+            check();
+            submitted = true;
+            btn.textContent = "清理中…";
+            $("haCancel").disabled = true;
+            $("dcExit").disabled = true;
+          });
+        } finally {
+          // 回执丢失也只回查，不重发删除。没有明确回执时不会报成功。
+          if (submitted) {
+            sameAccount(uid);
+            await verifyArchiveCleanup(uid, original);
+          }
+        }
+        sameAccount(uid);
+        S.holdings = S.holdings.filter(x => x.id !== original.id);
+        if (intakeActive(btn)) closeSheet();
+        if (S.page === "holdArchive") render();
+        flash("已清理空白档案，本机备份已保留");
+      } catch (e) {
+        if (accountKey() !== uid) return;
+        if (intakeActive(btn)) closeSheet();
+        flash(submitted ? "清理结果需核对，请刷新查看。清理前的档案已备份。" :
+          "未清理：" + (e.message || "核对未通过"), 6500);
+      } finally {
+        archiveBusy = false;
+      }
     });
-    $("eReload").onclick = () => { S.draft = {}; render(); };
-    $("eSave").onclick = saveEdits;
+  }
+  async function prepareArchiveCleanup(uid, h, check) {
+    // 不相信列表上的「暂无流水」。防止分页遗漏、恢复未完成、回收站仍可撤销或另一设备已记账。
+    const journal = await vault(uid,"readonly",st => st.getAll(IDBKeyRange.bound("j:","j;")));
+    check();
+    if (journal.some(x => x.before?.code === h.code || x.after?.code === h.code))
+      throw Error("本机操作历史中有该资产的记录");
+    const pack = await buildBackup();
+    check();
+    const find = rows => rows.filter(x => x.code === h.code || x.id === h.id);
+    const matches = rows => rows.length === 1 && sameRecord(h, rows[0]);
+    if (!matches(find(pack.holdings)) || !sameLedger(S.txs, pack.transactions)) throw Error("账本已变化，请刷新后核对");
+    const divLog = JSON.parse(pack.local.divLog || "[]");
+    const divArch = Object.values(JSON.parse(pack.local.divArch || "{}"));
+    const test = (states, txs, divs, calendar) => {
+      if (states.some(x => x.key === "restore_pending")) throw Error("请先完成账本恢复");
+      const plans = states.find(x => x.key === "sip_plans");
+      const prefs = states.find(x => x.key === "main");
+      const reason = archiveBlock(h, txs, plans ? plans.value : [], prefs?.value, divs, archiveHistory(calendar));
+      if (reason) throw Error(reason + "，已保留档案");
+    };
+    test(pack.app_state, pack.transactions, [...pack.div_events, ...divLog, ...divArch], pack.pnl_calendar);
+    await snapshotDevice("清理档案前", pack);
+    check();
+    const [rows, states, divs, calendar] = await Promise.all([
+      readWhole("holdings", q => q.eq("code",h.code)),
+      readWhole("app_state", q => q.in("key",["main","sip_plans","restore_pending"])),
+      readWhole("div_events", q => q.eq("code",h.code)), readWhole("pnl_calendar")
+    ]);
+    check();
+    if (!matches(rows)) throw Error("档案已变化，请刷新后核对");
+    const txs = await verifyCurrentLedger();
+    check();
+    test(states, txs, divs, calendar);
+  }
+  async function verifyArchiveCleanup(uid, h) {
+    // 条件删除只能保护持仓行。另一个设备在最后一次读流水后仍可能刚好提交同代码交易。
+    const [rows, txs] = await Promise.all([
+      readWhole("holdings", q => q.eq("code",h.code)), fetchLedger()
+    ]);
+    sameAccount(uid);
+    if (rows.length) throw Error("档案已变化");
+    if (txs.some(t => String(t.code).trim() === h.code)) {
+      // 仅补回刚移除的空档案，不覆盖新行，不写流水，留给原对账机制重算。
+      const copy = {...h};
+      delete copy.id;
+      delete copy.created_at;
+      delete copy.updated_at;
+      await Cloud.insert("holdings", [copy]);
+      throw Error("清理期间出现新流水");
+    }
   }
 
-  async function saveEdits() {
-    const btn = $("eSave");
-    if (btn) { btn.disabled = true; btn.textContent = "保存中…"; }
-    const codes = Object.keys(S.draft || {});
-    let changed = 0, failed = 0;
-    for (const code of codes) {
-      const h = S.holdings.find((x) => x.code === code);
-      if (!h) continue;
-      const d = S.draft[code];
-      /* 现在这一页只有状态可改；份额 / 成本 / 净值 / 备注都不再从这里写，
-         免得绕开交易流水把账本改歪（以前靠补一条「调整」流水实现，已撤掉） */
-      if (d.status === undefined || d.status === h.status) continue;
-      try {
-        await Cloud.update("holdings",
-          { status: d.status, updated_at: new Date().toISOString() }, h.id);
-        changed++;
-      } catch (e) { failed++; }
-    }
-    S.editMode = false;
-    S.draft = {};
-    await loadAll();
-    /* 改了份额 / 成本要重算每日盈亏，否则盈亏还按旧份额算到下一次刷新。
-       这里用 force：编辑表格常常是补历史数据，只补差异不会回头改过去那几天 */
-    try { await syncPnl(true); } catch (e) {}
-    render();
-    await snapToday();
-    flash(changed ? "已保存 " + changed + " 处" + (failed ? "，失败 " + failed : "") : "没有改动");
+  function renderHoldArchive() {
+    const list = archivedHoldings();
+    const history = list.some(h => h.status === "观望") ? archiveHistory(S.cal) : null;
+    const counts = new Map();
+    for (const t of S.txs || []) counts.set(String(t.code), (counts.get(String(t.code)) || 0) + 1);
+    const section = (title, items) => {
+      if (!items.length) return "";
+      return '<h3 class="ink-label">' + title + ' · ' + items.length + ' 只</h3><div class="ink-panel">' +
+        items.map(h => {
+          const n = counts.get(String(h.code)) || 0;
+          const label = esc(h.name || h.code), code = esc(h.code);
+          const info = '<span>' + label + '<small>' + code + ' · ' + (n ? n + " 笔流水" : "暂无流水") + '</small></span>';
+          if (n) return '<button type="button" class="ink-stat" data-archive-tx="' + code + '">' +
+            info + '<span class="ink-v">查看流水' + inkIcon("next") + '</span></button>';
+          const reason = localArchiveBlock(h, history);
+          const action = reason ? '<span class="ink-v">' + esc(reason) + '</span>' :
+            '<button class="ha-clean" type="button" aria-label="清理空白档案 ' + label + '" data-archive-clean="' + code + '">清理空白档案</button>';
+          return '<div class="ink-stat">' + info + action + '</div>';
+        }).join("") + '</div>';
+    };
+    $("view").innerHTML = '<div class="ink-settings hm-archive">' +
+      (list.length ? section("观望", list.filter(h => h.status === "观望")) +
+        section("已清仓", list.filter(h => h.status === "已清仓")) :
+        '<div class="ink-panel empty">暂无持仓档案<br>观望和已清仓的资产会显示在这里</div>') +
+      '<p class="ink-note">持仓状态随流水自动更新。记错时请修改对应流水。</p></div>';
+    $("view").querySelectorAll("[data-archive-clean]").forEach(btn => {
+      const h = list.find(x => x.code === btn.dataset.archiveClean);
+      btn.onclick = () => { if (h) confirmArchiveCleanup(h); };
+    });
+    $("view").querySelectorAll("[data-archive-tx]").forEach(btn => {
+      btn.onclick = () => {
+        S.fundTxCode = btn.dataset.archiveTx;
+        S.fundTxFrom = "holdArchive";
+        S.page = "fundtx";
+        render();
+      };
+    });
   }
 
   /* 新增一只持仓：只建档（代码 / 名称 / 分类），份额和成本交给交易流水 */
@@ -10915,6 +12155,7 @@
   /* 清本机：只清本 App 自己写进去的键（fund.* / hb_*），别的一律不碰。
      逐条列举容易漏（这些键散在十几处），按前缀扫更稳。 */
   function purgeLocal() {
+    watchBook=null;S.wq={};S.qPrev={};
     let n = 0;
     try {
       const del = [];
@@ -11097,15 +12338,16 @@
   function inkColor(v) {
     return v == null || Math.abs(v) < .005 ? "var(--text3)" : v > 0 ? "var(--up)" : "var(--down)";
   }
-  function inkMetric(label, value, text, id, small) {
-    return `<${id ? 'button type="button" id="'+id+'"' : 'div'} class="ink-metric"><span>${label}</span><b style="color:${value === undefined ? 'inherit' : inkColor(value)}">${text}</b>${small ? '<small>'+small+'</small>' : ''}</${id ? 'button' : 'div'}>`;
+  function inkMetric(label, value, text, id, rate) {
+    const sub = Number.isFinite(rate) ? `<small style="color:${inkColor(rate)}">${inkPercent(rate,true)}</small>` : "";
+    return `<${id ? 'button type="button" id="'+id+'"' : 'div'} class="ink-metric"><span>${label}</span><b style="color:${value === undefined ? 'inherit' : inkColor(value)}">${text}</b>${sub}</${id ? 'button' : 'div'}>`;
   }
-  // 右对齐数字可能从左边溢出，scrollWidth 不计这部分。用文字的实际宽度计算可用字号。
+  // 居中或右对齐的数字可能从左边溢出，scrollWidth 不计这部分。用文字的实际宽度计算可用字号。
   function fitInkAmounts() {
     const view = $("view");
     if (!view || !["holdings","me","week","detail","closed","pnl","config","quote","sharecheck","msgdetail"].includes(view.dataset.ink)) return;
-    const digits = ".ink-columns>span:not(:first-child),.ink-legend b,.ink-positions .bv1,.ink-positions .bar-day,.ink-positions .bp-cur,.ink-positions .bp-tgt,.cfg2-v>b,.cfg2-v>span,.cfg2-mv>b,.cfg2-mv>span,.cfg2-da>i,.cfg2-pp,.qf-v b,.qf-r b,.fdl-row>span";
-    const cells = Array.from(view.querySelectorAll(digits+",.ink-big,.ink-metric b,.week7 .wd .v,.fd-metrics b,.fd-kv2 .v,.sum3 .v"));
+    const digits = ".ink-columns>span:not(:first-child):not(.ink-return),.ink-return>*,.ink-metric>b,.ink-metric>small,.ink-legend b,.ink-positions .bv1,.ink-positions .bar-day,.ink-positions .bp-cur,.ink-positions .bp-tgt,.cfg2-v>b,.cfg2-v>span,.cfg2-mv>b,.cfg2-mv>span,.cfg2-da>i,.cfg2-pp,.qf-v b,.qf-r b,.fdl-row>span";
+    const cells = Array.from(view.querySelectorAll(digits+",.ink-big,.week7 .wd .v,.fd-metrics b,.fd-kv2 .v,.sum3 .v"));
     cells.forEach(el => {
       el.style.fontSize = "";
       el.style.whiteSpace = "nowrap";
@@ -11142,7 +12384,7 @@
   // 标签、旧称和检索词集中定义。搜索只定位分组，不直接触发退出、恢复或注销。
   const SETTINGS_GROUPS = {
     account: ["账号与安全","lock","登录状态、自动登录、登录密码、注销账号","修改密码 清空全部数据 账号管理"],
-    manage: ["持仓管理","wallet","编辑持仓、指数分类","调整分类 大类 子类 编辑分类 分类排序"],
+    manage: ["持仓管理","wallet","指数分类、目标比例、持仓档案","调整分类 大类 子类 编辑分类 分类排序 修改比例 目标占比 编辑持仓 持仓信息 观望 已清仓 清理空白档案"],
     alerts: ["提醒与通知","bell","止盈线、加仓线、系统通知","提醒通知 触发 提醒条件 回落幅度"],
     market: ["行情设置","market","图表数据源、行情接口、净值来源","每个视图用哪个源 行情数据源 分时 五日 日K 周K 月K 妙想 腾讯 东财 缓存"],
     ledger: ["账本与备份","book","流水对账、份额核对、重算盈亏、备份恢复","核对份额 重算每日盈亏 同步方式 云端同步 备份/恢复 备份与恢复 导入 导出 恢复 CSV 数据管理中心 每日备份 自动备份 操作历史 回收站"],
@@ -11245,8 +12487,9 @@
           title("账号管理") + panel(row("setPurge", "注销账号", "", "清空全部数据，需先导出备份", "ink-danger"));
         break;
       case "manage":
-        html = panel(row("setEdit", "编辑持仓", funds().length+" 只", "修改持仓信息")+
-          row("setCat", "指数分类", "", "添加大类、调整顺序与归属"));
+        html = panel(row("setCat", "指数分类", "", "添加分类、调整顺序与归属") +
+          row("setRatio", "目标比例", tierOf(activeTierKey()).label, "修改各阶段的资产配置比例") +
+          row("setArchive", "持仓档案", archivedHoldings().length + " 只", "查看观望与已清仓记录，清理空白档案"));
         break;
       case "alerts": {
         const state = !window.Notification ? "当前环境不支持" :
@@ -11311,6 +12554,8 @@
     if ($("setTabs")) $("setTabs").onclick = () => { S.page = "tabs"; render(); };
     if ($("setTargets")) $("setTargets").onclick = () => { S.page = "targets"; render(); };
     if ($("setAddCfg")) $("setAddCfg").onclick = () => { S.page = "addcfg"; render(); };
+    if ($("setRatio")) $("setRatio").onclick = () => openTargetsEditPage(activeTierKey(), true);
+    if ($("setArchive")) $("setArchive").onclick = openHoldArchive;
     if ($("setCat")) $("setCat").onclick = () => { S.catFrom = "settings"; S.page = "catmenu"; render(); };
     if ($("setHelp")) $("setHelp").onclick = () => { S.page = "help"; S.detailCode = null; render(); };
     if ($("setLedger")) $("setLedger").onclick = openLedgerCheck;
@@ -11365,15 +12610,7 @@
     if ($("setNotify")) $("setNotify").onclick = askNotify;
     if ($("setPurge")) $("setPurge").onclick = openPurge;
 
-    /* 编辑持仓：切回持仓页并进编辑模式 */
-    if ($("setEdit")) $("setEdit").onclick = () => {
-      S.tab = "holdings";
-      S.page = null;
-      S.detailCode = null;
-      S.editMode = true;
-      S.draft = {};
-      render();
-    };
+
   }
 
   /* 按流水重算整本账的每日盈亏：入口在「设置 → 账本与备份」 */
@@ -11394,49 +12631,30 @@
     render();
   }
 
-  /* 一键已读：把信息页这些「提醒」一次性标记成处理过 ——
-     通知全读、加仓记下当前回撤、临近记今天跳过、止盈记到当前档、再平衡记这一期。
-     分红故意不动：那是要记账的钱，不是看一眼就能划掉的提醒。 */
-  async function markInboxRead() {
-    const sig = inboxSignals();
-    const next = Object.assign({}, S.prefs || {});
-
-    const read = Object.assign({}, (S.prefs && S.prefs.noticeRead) || {});
-    noticeAll().forEach((n) => { read[n.id] = 1; });
-    next.noticeRead = read;
-
-    const hack = Object.assign({}, hitAckMap());
-    sig.rows.filter((x) => x.state === "hit").forEach((x) => { hack[x.h.code] = +x.dd.toFixed(2); });
-    next.hitAck = hack;
-
-    const nskip = Object.assign({}, nearSkipMap());
-    sig.rows.filter((x) => x.state === "near").forEach((x) => { nskip[x.h.code] = today(); });
-    next.nearSkip = nskip;
-
-    const p = rebPeriod();
-    if (p && !rebLog()[p]) {
-      const log = Object.assign({}, rebLog());
-      log[p] = { kind: "skip", at: today() };
-      next.rebDone = log;
-    }
-
-    /* 止盈档位存在 holdings 上，得逐只写库 */
-    const stops = sig.rows.filter((x) => x.stop && x.stop.on);
-    for (let i = 0; i < stops.length; i++) {
-      const h = stops[i].h;
-      const n = Math.min(3, Math.max(1, Number(stops[i].stop.stage) || 1));
-      h.stop_stage = n;
-      try {
-        await Cloud.update("holdings", { stop_stage: n, updated_at: new Date().toISOString() }, h.id);
-      } catch (e) {}
-    }
-
-    try {
-      await savePrefs(next);
-      const left = (S.divEvents || []).filter((x) => divPayDate(x) <= today()).length;
-      flash(left ? "已全部标为已读 · 还有 " + left + " 笔分红待记账" : "已全部标为已读");
-    } catch (e) { flash("保存失败：" + e.message); }
-    render();
+  // 仅由提醒分类的明确操作触发。沿用单条左滑的提醒偏好，不写持仓档位和交易。
+  function dismissInboxReminders(hits, nears, stops, period) {
+    const parts = [hits.length && "加仓 " + hits.length + " 条", nears.length && "临近 " + nears.length + " 条",
+      stops.length && "止盈 " + stops.length + " 条", period && "本期再平衡"].filter(Boolean);
+    if (!parts.length || !confirm("确认忽略以下提醒？\n" + parts.join("、") +
+      "\n只隐藏当前提醒，不修改持仓、止盈档位或账本。分红和定投仍需单独核对。")) return;
+    const at = today();
+    return saveInboxPrefs(prefs => {
+      const patch = {};
+      if (hits.length) {
+        patch.hitAck = { ...prefs.hitAck };
+        for (const x of hits) patch.hitAck[x.h.code] = { dd:+x.dd.toFixed(2), at, kind:"swipe" };
+      }
+      if (nears.length) {
+        patch.nearSkip = { ...prefs.nearSkip };
+        for (const x of nears) patch.nearSkip[x.h.code] = at;
+      }
+      if (stops.length) {
+        patch.stopAck = { ...prefs.stopAck };
+        for (const x of stops) patch.stopAck[x.h.code] = { stage:x.stop.stage, at };
+      }
+      if (period && !prefs.rebDone?.[period]) patch.rebDone = { ...prefs.rebDone, [period]:{kind:"skip",at} };
+      return patch;
+    }, "已忽略所选提醒");
   }
 
   /* ---------- 信息：汇总所有提醒（分红待确认 / 止盈 / 加仓） ---------- */
@@ -12125,8 +13343,8 @@
   }
 
   function noticeAll() {
-    const seen = {};
-    const byCode = {};
+    const seen = Object.create(null);
+    const byCode = Object.create(null);
     (S.noticesSrv || []).forEach((n) => {
       if (!n || !n.id || !n.code) return;
       if (seen[n.id]) return;
@@ -12139,8 +13357,8 @@
         .slice()
         .sort((a, b) => (String(a.at || "") < String(b.at || "") ? -1 : 1))   // 旧 → 新
         .forEach((n) => {
-          const prev = out.filter((x) => String(x.code) === String(code)).pop();
-          if (prev && prev.text === n.text) return;   // 连续相同，折叠
+          const prev = out[out.length-1];
+          if (!isDailyRecap(n) && prev && String(prev.code) === code && prev.text === n.text) return;   // 连续相同，折叠
           out.push(n);
         });
     });
@@ -12160,7 +13378,7 @@
     return noticeAll().filter((n) => !read[n.id] && !del[n.id]);
   }
 
-  /* 列表展示用：已读的也留着（挂灰标），删掉的不显示，新的在前。
+  /* 列表展示用：已读的保留在历史里，删掉的不显示，新的在前。
      不再截断 —— 通知是历史记录，隔很久打开也该看得到 */
   function noticeFeed(limit) {
     const del = noticeDeleted();
@@ -12168,37 +13386,73 @@
     return limit ? list.slice(0, limit) : list;
   }
 
-  /* 一键已读：只清通知类，已触发 / 临近 / 分红一律不动 */
-  async function markNoticesRead() {
-    const list = noticeList();
-    if (!list.length) return;
-    const read = Object.assign({}, (S.prefs && S.prefs.noticeRead) || {});
-    list.forEach((n) => { read[n.id] = 1; });
-    S.prefs = Object.assign({}, S.prefs, { noticeRead: read });   // 先落内存，界面立刻变灰标
-    render();
-    try { await savePrefs(S.prefs); } catch (e) { return; }        // 云端写失败就留着，下次再写
-    flash("通知已清空");
+  const isDailyRecap = n => String(n.code).toUpperCase() === "RECAP";
+  // 仅在界面按完整证券代码合并公告。复盘每期单列；未读数仍按可见原始消息计算。
+  function inboxMessages() {
+    const read = S.prefs?.noticeRead || {};
+    const groups = new Map(), notice = [], review = [];
+    for (const n of noticeFeed()) {
+      const recap = isDailyRecap(n), code = String(n.code);
+      let group = !recap && groups.get(code);
+      if (!group) {
+        group = { latest:n, recap, items:[], unread:[] };
+        if (!recap) groups.set(code, group);
+        (recap ? review : notice).push(group);
+      }
+      group.items.push(n);
+      if (!read[n.id]) group.unread.push(n.id);
+    }
+    return { notice, review };
   }
 
-  /* 点开某一条 = 这条已读，别的不管 */
-  function markOneRead(id) {
-    if (!id) return;
-    const read = Object.assign({}, (S.prefs && S.prefs.noticeRead) || {});
-    if (read[id]) return;
-    read[id] = 1;
-    S.prefs = Object.assign({}, S.prefs, { noticeRead: read });   // 先落内存，界面立刻变已读
-    savePrefs(S.prefs).catch(() => {});
+  // 仅保存本次涉及的偏好。连续点击按顺序落库，失败时不回退其他项目和账号。
+  let inboxSave = Promise.resolve();
+  function saveInboxPrefs(change, ok) {
+    const owner = accountKey();
+    const save = async () => {
+      if (!owner || owner !== accountKey()) return;
+      const before = S.prefs || {}, patch = change(before);
+      if (!patch) return;
+      try {
+        await savePrefs({ ...before, ...patch });
+      } catch (e) {
+        if (owner !== accountKey()) return;
+        const restored = { ...S.prefs };
+        for (const k of Object.keys(patch)) {
+          if (restored[k] !== patch[k]) continue;
+          if (k in before) restored[k] = before[k]; else delete restored[k];
+        }
+        S.prefs = restored;
+        if (S.tab === "alerts" && !S.page) render(); else updateInboxDot();
+        flash("保存失败，请稍后重试");
+        return;
+      }
+      if (owner !== accountKey()) return;
+      if (S.tab === "alerts" && !S.page) render(); else updateInboxDot();
+      if (ok) flash(ok);
+    };
+    inboxSave = inboxSave.then(save, save);
+    return inboxSave;
+  }
+  function readInboxIds(ids, ok) {
+    if (!ids.length) return;
+    return saveInboxPrefs(prefs => {
+      const read = { ...prefs.noticeRead };
+      if (!ids.some(id => !read[id])) return null;
+      for (const id of ids) read[id] = 1;
+      return { noticeRead:read };
+    }, ok);
+  }
+  function markNoticesRead(kind = "notice") {
+    const groups = inboxMessages()[kind];
+    if (!Array.isArray(groups)) return;
+    return readInboxIds(groups.flatMap(g => g.unread), kind === "review" ? "复盘已全部标为已读" : "公告已全部标为已读");
   }
 
-  /* 右滑删除一条：只是不再显示，云端数据留着 */
-  async function deleteNotice(id) {
+  // 左滑只隐藏这一条，组内其他变化仍可追溯。
+  function deleteNotice(id) {
     if (!id) return;
-    const m = Object.assign({}, noticeDeleted());
-    m[id] = 1;
-    S.prefs = Object.assign({}, S.prefs, { noticeDel: m });
-    render();
-    try { await savePrefs(S.prefs); } catch (e) { return; }
-    flash("已删除这条通知");
+    return saveInboxPrefs(prefs => ({noticeDel:{ ...prefs.noticeDel, [id]:1 }}), "已删除这条通知");
   }
 
   /* 一行的左滑手势：横滑才接管，竖滑还给页面滚动。
@@ -12454,15 +13708,15 @@
      所以这里不跳基金详情，直接把这个状态的时间线摊开。 */
   function renderNoticePage() {
     const code = S.noticeCode || "";
-    const all = noticeAll().filter((n) => String(n.code) === String(code));
+    const all = noticeFeed().filter((n) => String(n.code) === String(code));
     if (!code || !all.length) {
       $("view").innerHTML = '<div class="empty" style="padding:40px 0">这条通知已经找不到了<br>' +
         '<span style="color:var(--text3);font-size:11.5px">通知可能已被清空，等下次变化会重新记录</span></div>';
       return;
     }
     /* 新的在上；相邻两条一比，就是「由 X 改为 Y」 */
-    const list = all.slice().sort((a, b) => (String(a.at || "") < String(b.at || "") ? 1 : -1));
-    const cur = list[0];
+    const list = all;
+    const cur = list.find(n => String(n.id) === S.noticeId) || list[0];
     const name = cur.name || code;
     const h = (S.holdings || []).find((x) => String(x.code) === String(code)) || null;
     /* RECAP = 每天自动生成的「组合复盘」，不是某只基金的状态变化：
@@ -12493,7 +13747,7 @@
       /* 当前这条的原文在顶部大卡片里已经全文写了，时间线上只补「较老那几条」。
          历史里的原文 / 复盘明细**一律默认收起**，点一下展开 —— 一条公告动辄一百多字，
          四五个节点全铺开就撑出三屏（2026-12-03 用户要求，和历次复盘统一） */
-      const more = (i > 0 && n.note)
+      const more = (n !== cur && n.note)
         ? '<div class="ntmore">' + (isRecap
             ? recapSections(n.note)
             : '<div class="ntquote"><b>公告原文</b>' + esc(n.note) + "</div>") + "</div>"
@@ -12516,9 +13770,9 @@
         ? '<svg class="nt-ar" viewBox="0 0 12 12" fill="none" stroke="currentColor" ' +
           'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>'
         : "";
-      return '<div class="ntitem' + (i === 0 ? " on" : "") + (more ? " foldable" : "") + '"' +
+      return '<div class="ntitem' + (n === cur ? " on" : "") + (more ? " foldable" : "") + '"' +
         (more ? ' data-fold="1"' : "") + ">" +
-        '<div class="ntwhen">' + esc(String(n.at || "").slice(0, 10)) + (i === 0 ? " · 当前" : "") + ar + "</div>" +
+        '<div class="ntwhen">' + esc(String(n.at || "").slice(0, 10)) + (n === cur ? (isRecap ? " · 本期" : " · 当前") : "") + ar + "</div>" +
         body +
         (diff ? '<div class="ntdiff">' + diff + "</div>" : "") + more +
         "</div>";
@@ -12532,7 +13786,7 @@
       '<div style="font-size:21px;font-weight:700;line-height:1.25;color:' + toneOf(cur.text || "") + '">' +
       esc(String(cur.text || "—").replace(/\s*·\s*/g, "、")) + "</div>" +
       explainOf(cur) +
-      '<div class="mini-note" style="margin-top:6px">自 ' + esc(String(cur.at || "").slice(0, 10)) + " 起，共记录到 " +
+      '<div class="mini-note" style="margin-top:6px">自 ' + esc(String(list[list.length-1].at || "").slice(0, 10)) + " 起，共记录到 " +
       list.length + (isRecap ? " 次复盘" : " 次状态") + "</div></div>" +
       '<div class="sec-title">' + (isRecap ? "历次复盘" : "变化经过") + "</div>" +
       '<div class="card" style="padding:14px 16px 4px"><div class="ntline">' + steps + "</div></div>" +
@@ -12890,9 +14144,59 @@
     });
   }
 
+  function inboxDate(at) {
+    const d = String(at || "").slice(0,10);
+    if (!/^\d{4}-\d\d-\d\d$/.test(d)) return "日期未知";
+    return (d.slice(0,4) === today().slice(0,4) ? "" : d.slice(0,4)+"年") +
+      Number(d.slice(5,7)) + "月" + Number(d.slice(8)) + "日";
+  }
+  function inboxRecap(text) {
+    // 只从明示的组合涨跌提取百分比。原文中的市场、基金涨幅不能代表组合。
+    const raw = String(text || "").trim();
+    const m = /组合(?:今日|当日)?(估算|预计|估)?(?:收益率|涨跌幅)?\s*(上涨|下跌|涨|跌)?\s*([+\-−]?)\s*(\d+(?:\.\d+)?)\s*[%％]/.exec(raw);
+    if (!m || (!m[2] && !m[3] && Number(m[4]) !== 0)) return { summary:raw, value:"" };
+    const negative = /跌/.test(m[2]) || /[-−]/.test(m[3]);
+    if ((negative && (/涨/.test(m[2]) || m[3] === "+")) || !Number.isFinite(+m[4])) return { summary:raw, value:"" };
+    const rate = (negative ? -1 : 1) * Number(m[4]);
+    const summary = raw.replace(m[0],"").replace(/^[，。·、,\s]+|[，。·、,\s]+$/g,"") || "组合表现";
+    const value = (m[1] ? '<small>估算</small>' : "") +
+      '<b class="ib-rate" style="color:'+(rate>0?"var(--up)":rate<0?"var(--down)":"var(--text2)")+'">'+
+      (rate>0?"+":"") + rate.toFixed(2) + "%</b>";
+    return { summary, value };
+  }
+  function inboxRows(groups) {
+    let day = "";
+    return groups.map(({latest:n,recap,items,unread}) => {
+      const date = inboxDate(n.at);
+      const stamp = !recap && day !== date ? '<div class="ib-date">'+esc(date)+'</div>' : "";
+      day = date;
+      const name = String(n.name || n.code);
+      // 窄屏省略长名称的中段，份额字母留在末尾。
+      const suffix = !recap && name.match(/[A-Z]$/);
+      const title = recap ? date : suffix
+        ? '<span>'+esc(name.slice(0,-1))+'</span>'+esc(suffix[0]) : '<span>'+esc(name)+'</span>';
+      const {summary,value} = recap ? inboxRecap(n.text) :
+        {summary:n.text, value:items.length>1 ? '<small>'+items.length+' 次变化</small>' : ""};
+      const id = esc(String(n.id)), code = esc(String(n.code));
+      return stamp + '<div class="sw" data-swk="notice" data-swd="'+id+'" data-nid="'+id+'" data-notice="'+code+'">' +
+        '<div class="sw-act"><button class="sw-del">'+(items.length>1?"删最新一条":"删除")+'</button></div>' +
+        '<button type="button" class="hold-row ib-row'+(unread.length?" is-new":"")+'">' +
+        (unread.length?'<i class="ib-dot" aria-label="'+unread.length+' 条未读"></i>':"")+
+        '<span class="hold-main"><span class="ib-line"><span class="ib-name" title="'+esc(recap?date:name)+'">'+title+
+        '</span>'+value+'</span><span class="ib-summary">'+esc(summary||"查看详情")+'</span></span>'+
+        inkIcon("next")+'</button></div>';
+    }).join("");
+  }
+  function inboxFold(key,label,count,rows) {
+    if (!count) return "";
+    return '<details class="ib-fold" data-history="'+key+'"'+(S.inboxOpen?.[key]?" open":"")+'>'+
+      '<summary>'+inkIcon(key==="div"?"book":key==="review"?"market":"bell")+
+      '<span>'+label+'</span><small>'+count+(key==="div"?" 笔":" 条")+'</small>'+inkIcon("down")+'</summary>'+
+      '<div class="ib-past">'+rows+'</div></details>';
+  }
+
   function renderInbox() {
     const sig = inboxSignals();
-    const sg = sig.sg;
     /* 到账日还没到的先不打扰 —— 除息日净值已经跳了，但份额 / 现金还没到手 */
     const divs = (S.divEvents || []).slice()
       .filter((x) => divPayDate(x) <= today())
@@ -12927,51 +14231,20 @@
     const stops = sig.rows.filter((x) => x.stop && x.stop.on && !stopHidden(x))
       .sort((a, b) => b.r - a.r);
     const rebDue = rebalanceDue();
-    /* 通知类（限购 / 开放 / 暂停赎回）：只在这里出现，和「已触发 / 临近」分开，
-       一键已读也只清这一堆，不碰提醒。
-       列表里已读的也留着（灰标），未读挂红标；账号级删掉的直接不显示。 */
-    const unseen = noticeList();
-    const feed = noticeFeed();
-    const nUnread = unseen.length;
-    const readMap = (S.prefs && S.prefs.noticeRead) || {};
-    const empty = !divs.length && !hits.length && !nears.length && !stops.length && !rebDue &&
-      !feed.length && !divLogList().length;
-
-    const noticeBlock = !feed.length ? "" :
-      '<div class="sec-title" data-sec="notice" style="display:flex;align-items:center;justify-content:space-between">' +
-      "<span>通知</span>" +
-      (nUnread ? '<button id="noticeRead" style="border:0;background:none;font-family:inherit;font-size:12px;' +
-        'color:var(--blue);padding:2px 0">公告标为已读</button>' : "") + "</div>" +
-      '<div class="card" style="padding:2px 16px">' +
-      feed.map((n) => {
-        const isRead = !!readMap[n.id];
-        return '<div class="sw" data-swk="notice" data-swd="' + esc(n.id) + '"' +
-          ' data-nid="' + esc(n.id) + '" data-notice="' + esc(n.code) + '">' +
-          '<div class="sw-act"><button class="sw-del">删除</button></div>' +
-          '<div class="hold-row" style="cursor:pointer;align-items:flex-start">' +
-          '<div class="hold-main">' +
-          '<div class="hold-name">' + esc(n.name || n.code) + "</div>" +
-          '<div class="hold-meta nt-text" style="color:' + (isRead ? "var(--text3)" : "var(--text2)") + '">' +
-            '<b class="nt-date">' + esc(String(n.at || "").slice(0, 10) || "\u65e5\u671f\u672a\u77e5") + "</b> · " +
-            esc(n.text) + "</div>" +
-          '<div class="hold-meta" style="color:var(--text3)">\u70b9\u5f00\u770b\u53d8\u5316\u7ecf\u8fc7</div>' +
-          "</div>" +
-          '<div class="hold-right"><span class="pill ' + (isRead ? "flat" : "up") + '">' +
-          (isRead ? "已读" : "未读") + "</span></div></div></div>";
-      }).join("") + "</div>";
+    const messages = inboxMessages();
+    const byId = new Map([...messages.notice, ...messages.review].map(g=>[String(g.latest.id),g]));
+    const unreadCount = groups => groups.reduce((sum,g)=>sum + g.unread.length,0);
+    const noticeUnread = unreadCount(messages.notice), reviewUnread = unreadCount(messages.review);
 
     const rebBlock = !rebDue ? "" :
-      '<div class="sec-title" data-sec="reb">再平衡</div>' +
-      '<div class="card" style="padding:4px 16px">' +
       '<div class="sw" data-swk="reb" data-swd="' + esc(rebPeriod() || "") + '">' +
       '<div class="sw-act"><button class="sw-del">删除</button></div>' +
       '<div class="hold-row" id="rebRow" style="cursor:pointer">' +
-      '<div class="hold-main"><div class="hold-name">该做再平衡了</div>' +
-      '<div class="hold-meta">' + rebLabel(rebPeriod()) + " · 点开看偏离</div></div>" +
-      '<div class="hold-right"><span class="pill info">待处理</span></div></div></div></div>';
+      '<div class="hold-main"><div class="hold-name">组合再平衡</div>' +
+      '<div class="hold-meta">' + rebLabel(rebPeriod()) + " · 查看配置偏离</div></div>" +
+      '<div class="hold-right"><span class="pill info">待处理</span></div></div></div>';
 
-    /* 分红卡：待确认的和已自动录入的放在一起 —— 录入之后日期不动，
-       只在正文后面加一句「此笔分红已自动录入」，点进去看那条流水 */
+    // 分红按实际到账日期排序。未确认的优先，已记入流水的折叠保存。
     const loggedMap = {};
     divLogList().forEach((x) => { loggedMap[String(x.id).replace(/^DIV-/, "")] = x; });
     const divRows = [];
@@ -12985,11 +14258,8 @@
     });
     divRows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
-    const divBlock = !divRows.length ? "" :
-      '<div class="sec-title" data-sec="div">分红 ' + divRows.length + " 笔" +
-        (divs.length ? " · 待确认 " + divs.length : " · 均已录入") + "</div>" +
-        '<div class="card" style="padding:4px 16px">' +
-        divRows.map((r) => {
+    const pending = divRows.filter(r=>!r.log), recorded = divRows.filter(r=>r.log);
+    const divHtml = rows => rows.map((r) => {
           const ev = r.ev;
           if (r.log) {
             return '<div class="sw" data-swk="divlog" data-swd="' + esc(r.log.id) + '">' +
@@ -12999,9 +14269,8 @@
               '<div class="hold-name">' + esc(r.log.name || (ev && ev.name) || r.log.code) + "</div>" +
               '<div class="hold-meta">' + esc(String(r.log.date || "").slice(5)) + " 到账 · " +
                 n2(r.log.shares) + " 份 · " + money(r.log.amount) + " 元</div>" +
-              '<div class="hold-meta" style="color:#2AAE55">此笔分红已自动录入 · 点开核对交易记录</div>' +
               "</div>" +
-              '<div class="hold-right"><span class="pill flat">已录入</span></div>' +
+              '<div class="hold-right">'+inkIcon("next")+'</div>' +
               "</div></div>";
           }
           const amt = Number(ev.amount) || 0;
@@ -13027,7 +14296,10 @@
             '<button class="btn btn-primary" data-div="' + ev.id + '" style="height:32px;padding:0 12px;font-size:12.5px">记一笔</button>' +
             '<button class="btn btn-ghost" data-divskip="' + ev.id + '" style="height:32px;padding:0 12px;font-size:12.5px">忽略</button>' +
             "</div></div></div>";
-        }).join("") + "</div>";
+        }).join("");
+    const divBlock = !pending.length ? "" :
+      '<div class="sec-title" data-sec="div">待确认分红 · '+pending.length+' 笔</div>'+
+      '<div class="card" style="padding:4px 16px">'+divHtml(pending)+'</div>';
 
     /* 每行都套一层 .sw，左滑露出「删除」；data-swk 决定删掉之后按哪套状态处理 */
     const rowOf = (x, right, meta, act, extra) =>
@@ -13039,31 +14311,17 @@
       '<div class="hold-meta">' + meta + "</div></div>" +
       '<div class="hold-right">' + right + "</div></div></div>";
 
-    const hitBlock = hits.length
-      ? '<div class="sec-title" data-sec="hit">已触发加仓 ' + hits.length + " 只</div>" +
-        '<div class="card" style="padding:4px 16px">' +
-        hits.map((x) => rowOf(x, '<span class="pill info">已触发</span>',
-          "回撤 " + x.dd.toFixed(2) + " pt · 触发线 " + x.cfg.trigger.toFixed(2) +
-          " pt（R0 " + x.cfg.r0 + " + 基础 " + x.cfg.base + "）· 已超 " + x.dist.toFixed(2) +
-          " pp · 点一下可选处理方式", "hit", ' data-dd="' + x.dd.toFixed(2) + '"')).join("") + "</div>"
-      : "";
-
-    const nearBlock = nears.length
-      ? '<div class="sec-title" data-sec="near">临近触发 ' + nears.length + " 只</div>" +
-        '<div class="card" style="padding:4px 16px">' +
-        nears.map((x) => rowOf(x, '<span class="pill">临近</span>',
-          "回撤 " + x.dd.toFixed(2) + " pt · 触发线 " + x.cfg.trigger.toFixed(2) +
-          " pt · 还差 " + Math.abs(x.dist).toFixed(2) + " pp · 点一下可选择处理或忽略", "near")).join("") + "</div>"
-      : "";
-
-    const stopBlock = stops.length
-      ? '<div class="sec-title" data-sec="stop">止盈提醒 ' + stops.length + " 只</div>" +
-        '<div class="card" style="padding:4px 16px">' +
-        stops.map((x) => rowOf(x,
-          '<span class="pill info">第 ' + x.stop.stage + " 档 · 卖 " + x.stop.label + "</span>",
-          "收益 " + x.r.toFixed(2) + "% · 止盈 " + x.stop.line + "% · 回落 " +
-          x.stop.gap.toFixed(2) + " pt", "stop", ' data-stage="' + x.stop.stage + '"')).join("") + "</div>"
-      : "";
+    const hitBlock = hits.map(x => rowOf(x, '<span class="pill info">加仓触发</span>',
+      "回撤 " + x.dd.toFixed(2) + " pt · 已超 " + x.dist.toFixed(2) + " pp", "hit",
+      ' data-dd="' + x.dd.toFixed(2) + '"')).join("");
+    const nearBlock = nears.map(x => rowOf(x, '<span class="pill">临近加仓</span>',
+      "回撤 " + x.dd.toFixed(2) + " pt · 还差 " + Math.abs(x.dist).toFixed(2) + " pp", "near")).join("");
+    const stopBlock = stops.map(x => rowOf(x, '<span class="pill info">止盈 '+x.stop.stage+' 档</span>',
+      "收益 " + x.r.toFixed(2) + "% · 回落 " + x.stop.gap.toFixed(2) + " pt", "stop",
+      ' data-stage="' + x.stop.stage + '"')).join("");
+    const reminders = stopBlock + hitBlock + rebBlock + nearBlock;
+    const reminderBlock = reminders ? '<div class="sec-title">投资提醒</div>' +
+      '<div class="card" style="padding:4px 16px">'+reminders+'</div>' : "";
 
     /* 政客持仓入口：放在最底下，不占消息的位置。
        数据是另一套东西（公开申报），和基金提醒没关系，所以单独一块 */
@@ -13074,38 +14332,62 @@
       '<div class="polsub">佩洛西 · 特朗普 · 国会交易披露</div></div>' +
       '<span class="polchev">›</span></div></div>';
 
-    const sipDue=sipRecords().reduce((n,x)=>n+x.due,0);
-    const sipReminder=sipDue && (activeSipTab())?'<button class="fund-report-launch" id="sipReminder"><span><b>定投计划 · '+sipDue+' 期待核对</b><small>核对实际成交后关联买入或标记跳过</small></span><i>›</i></button>':"";
-    function activeSipTab(){return !S.inboxFilter||["all","remind"].includes(S.inboxFilter);}
-    const feeds = [
-      ["notice","公告",noticeBlock,nUnread,"bell"],
-      ["div","分红",divBlock,divs.length,"book"],
-      ["remind","提醒",rebBlock+hitBlock+nearBlock+stopBlock,hits.length+nears.length+stops.length+(rebDue?1:0),"hold"],
-      ["follow","关注",polEntryBlock,0,"star"]
-    ];
-    const count = feeds.reduce((n,f)=>n+f[3],0);
-    const nav = [["all","全部"],...feeds,["review","复盘"]];
-    const active = S.inboxFilter || "all";
-    const emptyText = active==="all" ? "暂时没有新消息" : "当前分类暂无消息";
-    const body = feeds.filter(f=>active==="all" || f[0]===active).map(([k,t,html,n,icon])=>
-      html ? `<section class="ink-feed" data-feed="${k}">${html}</section>` : "").join("");
-    $("view").innerHTML = `<div class="ink-news"><strong>${count ? count+" 条待查看" : "暂无新提醒"}</strong>
-      <button id="inboxRead" ${active==="all"?"":"hidden"} title="将全部通知和提醒标为已读" ${!count?"disabled":""}>${inkIcon("ok")}全部标为已读</button></div>
-      <div class="ink-tabs">${nav.map(([k,t,,n])=>`<button data-news="${k}" aria-pressed="${k===active}">${t}${n?'<sup>'+n+'</sup>':""}</button>`).join("")}</div>
-      ${sipReminder}${(!sipReminder&&(!body || (active==="all" && empty)))?'<div class="card empty">'+emptyText+'</div>':""}${body}`;
-    if ($("sipReminder")) $("sipReminder").onclick=openSip;
+    const sipDue = sipRecords().reduce((n,x)=>n+x.due,0);
+    const sipReminder = sipDue ? '<button class="fund-report-launch" id="sipReminder"><span><b>定投计划 · '+sipDue+
+      ' 期待核对</b><small>关联实际买入或标记跳过</small></span><i>›</i></button>' : "";
+    const due = hits.length + nears.length + stops.length + Number(rebDue);
+    const nav = [["all","全部",0],["notice","公告",noticeUnread],["div","分红",pending.length],
+      ["remind","提醒",due+sipDue],["follow","关注",0],["review","复盘",reviewUnread]];
+    const active = S.inboxFilter || "all", all = active==="all";
+    const include = key => all || key===active;
+    const unread = (include("notice") ? noticeUnread : 0) + (include("review") ? reviewUnread : 0);
+    const todo = (include("div") ? pending.length : 0) + (include("remind") ? due + sipDue : 0);
+    const title = unread ? unread+" 条未读"+(todo?'<small> · '+todo+' 项待办</small>':"")
+      : todo ? todo+" 项待办" : active==="follow" ? "我的关注" : "暂无新提醒";
+    const action = (id,text) => '<button id="'+id+'">'+inkIcon("ok")+text+'</button>';
+    const controls = include("notice") && noticeUnread ? action("noticeRead","公告标为已读")
+      : active==="review" && reviewUnread ? action("reviewRead","复盘标为已读")
+      : active==="remind" && due ? '<button id="dismissReminders">批量忽略提醒</button>' : "";
+    const section = (key,html) => html ? '<section class="ink-feed" data-feed="'+key+'">'+html+'</section>' : "";
+    const fresh = (key,label,groups) => {
+      const rows = groups.filter(g=>g.unread.length);
+      return !rows.length ? "" : section(key,'<div class="sec-title" data-sec="'+key+'">'+label+'</div>'+
+        '<div class="card ib-list">'+inboxRows(rows)+'</div>');
+    };
+    const archive = (key,label,groups) => {
+      if (!include(key)) return "";
+      const rows = groups.filter(g=>!g.unread.length);
+      return inboxFold(key,label,rows.reduce((sum,g)=>sum+g.items.length,0),inboxRows(rows));
+    };
+    const past = archive("notice","已读公告",messages.notice) + archive("review","已读复盘",messages.review) +
+      (include("div") ? inboxFold("div","已录入分红",recorded.length,divHtml(recorded)) : "");
+    const reportEntry = active==="review" ? '<button class="ib-link" id="inboxReport">'+inkIcon("calendar")+
+      '<span>月度与年度复盘</span>'+inkIcon("next")+'</button>' : "";
+    const body = (include("div") ? section("div",divBlock) : "") +
+      (include("remind") ? sipReminder+section("remind",reminderBlock) : "") +
+      (include("notice") ? fresh("notice","基金公告",messages.notice) : "") +
+      (include("review") ? fresh("review","组合复盘",messages.review) : "") +
+      (past ? '<section class="ib-archives">'+past+'</section>' : "");
+    const empty = body || active==="follow" ? "" : '<div class="card empty">'+
+      (all ? "暂时没有新消息" : active==="review" ? "暂无每日组合复盘" : "当前分类暂无消息")+'</div>';
+    $("view").innerHTML = `<div class="ink-news"><strong>${title}</strong>${controls}</div>
+      <div class="ink-tabs">${nav.map(([k,t,n])=>`<button data-news="${k}" aria-pressed="${k===active}">${t}${n?'<sup>'+(n>99?"99+":n)+'</sup>':""}</button>`).join("")}</div>
+      ${reportEntry}${empty}${body}${include("follow")?section("follow",polEntryBlock):""}`;
+    if ($("sipReminder")) $("sipReminder").onclick = openSip;
+    if ($("inboxReport")) $("inboxReport").onclick = () => { S.reviewFromInbox=true; S.page="review"; render(); };
     $("view").querySelectorAll("[data-news]").forEach(el=>el.onclick=()=>{
-      const k=el.dataset.news;
-      if (k==="review") { S.reviewFromInbox=true; S.page="review"; }
-      else S.inboxFilter=k;
+      S.inboxFilter = el.dataset.news;
       render();
       window.scrollTo(0,0);
     });
+    $("view").querySelectorAll("[data-history]").forEach(el=>el.ontoggle=()=>{
+      if (el.isConnected) S.inboxOpen = { ...S.inboxOpen, [el.dataset.history]:el.open };
+    });
+    const icons = {notice:"bell",review:"market",div:"book",remind:"hold",follow:"star"};
     $("view").querySelectorAll(".ink-feed .sec-title").forEach(t=>{
-      const f = feeds.find(x => x[0] === t.closest(".ink-feed").dataset.feed);
       const badge = document.createElement("span");
       badge.className = "ink-feed-icon";
-      badge.innerHTML = inkIcon(f[4]);
+      badge.innerHTML = inkIcon(icons[t.closest(".ink-feed").dataset.feed]);
       t.prepend(badge);
     });
     bindRows();
@@ -13122,8 +14404,10 @@
       render();
     };
 
-    if ($("inboxRead")) $("inboxRead").onclick = (e) => { e.stopPropagation(); markInboxRead(); };
-    if ($("noticeRead")) $("noticeRead").onclick = (e) => { e.stopPropagation(); markNoticesRead(); };
+    if ($("noticeRead")) $("noticeRead").onclick = () => markNoticesRead("notice");
+    if ($("reviewRead")) $("reviewRead").onclick = () => markNoticesRead("review");
+    if ($("dismissReminders")) $("dismissReminders").onclick = () =>
+      dismissInboxReminders(hits, nears, stops, rebDue ? rebPeriod() : "");
     /* 所有消息行都套了 .sw：左滑露出「删除」，删掉之后怎么处理由 data-swk 决定 */
     Array.prototype.forEach.call(document.querySelectorAll(".sw[data-swk]"), (sw) => {
       const row = sw.querySelector(".hold-row");
@@ -13139,7 +14423,9 @@
       const nid = sw.getAttribute("data-nid");
       const code = sw.getAttribute("data-notice");
       row.onclick = () => {
-        markOneRead(nid);
+        const group = byId.get(nid);
+        if (group) readInboxIds(group.unread);
+        S.noticeId = nid;
         S.noticeCode = code;
         S.page = "notice";
         S.detailCode = null;
@@ -14246,7 +15532,7 @@
       h=h||{code,name:code,kind:code==="CASH"?"cash":"fund"};
       const key=allocKey(h)||"其他",info=keys.get(key)||keys.get(key.split("·")[0]);
       const cat=code==="CASH"?"灵活储蓄":info?.g?.label||"其他",mv=h.status==="持有"?val(h):0;
-      const f={code,name:h.name||code,idx:idxOfFund(h),key,group:info?.g?.key||key,cat,sub:info?.label||cat,
+      const f={code,name:h.name||code,idx:idxOfFund(h),key,targetKey:fundAllocRow(h,alloc)?.key||key,group:info?.g?.key||key,cat,sub:info?.label||cat,
         mv,start:mv,pnl:0,daily:{},flows:{},steady:code==="CASH"||isSteadyCat(cat)||isSteadyCat(info?.label),fee:0,div:0,seen:false};
       map.set(code,f);return f;
     };
@@ -14320,9 +15606,9 @@
     for(const g of alloc){
       if(!(g.tgt>0))continue;
       const kids=(g.kids||[]).filter(k=>k.tgt>0);
-      const split=kids.length&&Math.abs(wkSum(kids,k=>Number(k.tgt))-g.tgt)<.005;
+      const split=kids.length&&canSplitTargets(g);
       for(const k of split?kids:[g]){
-        const matched=funds.filter(f=>split?f.key===k.key:f.group===g.key);
+        const matched=funds.filter(f=>split?f.targetKey===k.key:f.group===g.key);
         const ids=[...new Set(matched.map(f=>f.idx))];
         specs.push({label:k.label,weight:+k.tgt,idx:k.key==="灵活储蓄"?"CASH":ids.length===1?ids[0]:null});
       }
@@ -14530,7 +15816,14 @@
     const focus = rows[0];
     const donut = `<div class="ink-dist"><div class="ink-donut"><div id="inkDonut"></div><span><b>${pct(focus.value)}</b>${focus.name}占比</span></div>
       <div class="ink-legend">${rows.map(g=>`<div data-weight="${total>0 ? g.value/total : g.value}">${dot(g.color)}${g.name}<b>${inkAmount(g.value,hide)}</b><span>${pct(g.value)}</span></div>`).join("")}</div></div>`;
-    const cell = v => `<span style="color:${hide ? 'inherit' : inkColor(v)}">${v==null ? "—" : inkAmount(v,hide,true)}</span>`;
+    // 单日沿用收益日历的基数，累计沿用本页累计口径。先汇总分类，再用未舍入的金额计算。
+    const cell = (mv, gain) => {
+      if (!Number.isFinite(gain)) return '<span style="color:var(--text3)">—</span>';
+      if (hide) return `<span>${inkAmount(gain,true)}</span>`;
+      const base = mv - gain;
+      const rate = base > 0 && Number.isFinite(base) ? gain / base * 100 : null;
+      return `<span class="ink-return"><b style="color:${inkColor(gain)}">${inkAmount(gain,false,true)}</b><small style="color:${inkColor(rate)}">${inkPercent(rate,true)}</small></span>`;
+    };
     return `<div class="ink-assets"><div class="ink-hline"><strong>资产分布</strong><button id="meCfg">查看配置 ${inkIcon("next")}</button></div>${donut}
       <div class="ink-columns"><span>资产类别</span><span>市值</span><span>占比</span><span>单日收益</span><span>累计收益</span></div>`+
       keys.map(k=>{
@@ -14538,7 +15831,7 @@
         const go = k !== "其他";
         return `<button class="ink-columns measset-i${go?' go':''}" data-cat="${esc(k)}" ${go?'':'disabled'}>
           <span>${dot(kind(k).color)}${esc(k)}</span><span>${inkAmount(o.mv,hide)}</span><span>${pct(o.mv)}</span>
-          ${cell(o.d)}${cell(o.cashOnly ? null : o.pnl)}</button>`;
+          ${cell(o.mv,o.cashOnly ? null : o.d)}${cell(o.mv,o.cashOnly ? null : o.pnl)}</button>`;
       }).join("")+"</div>";
   }
   function drawInkDonut() {
@@ -14692,8 +15985,8 @@
         <button class="ink-aux" id="meAnalysis">收益分析 ${inkIcon("next")}</button></div>
       <div class="ink-big">${inkAmount(t.value,hide)}</div>
       <div class="ink-metrics">
-        ${inkMetric(yestLab,latest,inkAmount(latest,hide,true),"meYesterday",!hide && yestRate != null ? pctTxt(yestRate) : "")}
-        ${inkMetric("累计收益",cum,inkAmount(cum,hide,true),"meYtd",!hide && cumRateM != null ? pctTxt(cumRateM) : "")}
+        ${inkMetric(yestLab,hide ? undefined : latest,inkAmount(latest,hide,true),"meYesterday",hide ? null : yestRate)}
+        ${inkMetric("累计收益",hide ? undefined : cum,inkAmount(cum,hide,true),"meYtd",hide ? null : cumRateM)}
         ${inkMetric("灵活储蓄",undefined,inkAmount(cashValue(),hide),"inkCash")}
       </div></div>`;
     const quick = [["tx","交易记录","book"],["calendar","收益日历","calendar"],["cum","收益走势","market"],["closed","清仓分析","hold"]];
@@ -15166,14 +16459,16 @@
       return { series: series, per: began ? ratio - 1 : null };
     })();
     const ad = allocData(activeTierKey());
-    /* 复盘只看子类，不看大类：美股拆成标普500 / 纳指100，A股拆成中证A500 / 红利低波 /
-       中证银行，债券拆成固收+ / 纯债 —— 子类才是你真正下单的那一格，大类只是汇总。 */
+    /* 复盘按同一层级对照目标、持仓和流水。可选细分未完整覆盖时保留整类，
+       不能既计入父类又计入部分子类，也不能把空白细分当成零目标。 */
     const leaves = [];
+    const splitGroups = new Set();
     (ad.groups || []).forEach((g) => {
-      if (g.kids && g.kids.length && !catCfg().groups.includes(g.key)) {
-        g.kids.forEach((k) => leaves.push({ key: k.key, label: k.label, mv: k.mv, tgt: Number(k.tgt) || 0 }));
+      if (g.fixedKids || canSplitTargets(g)) {
+        splitGroups.add(g.key);
+        leaves.push(...g.kids);
       } else {
-        leaves.push({ key: g.key, label: g.label, mv: g.mv, tgt: Number(g.tgt) || 0 });
+        leaves.push(g);
       }
     });
     const cfgRows = leaves.map((x) => ({
@@ -15188,9 +16483,10 @@
       baseTxs.forEach((t) => {
         const h = S.holdings.find((x) => String(x.code) === String(t.code));
         if (!h) return;
-        const key = allocKey(h);
+        const key = fundAllocRow(h, ad.groups)?.key || allocKey(h);
         if (!key) return;
-        const k = catCfg().groups.includes(catParent(key)) ? catParent(key) : key;
+        const parent = catParent(key);
+        const k = splitGroups.has(parent) ? key : parent;
         const amt = (Number(t.amount) || 0) + (t.trade_type === "买入" ? Number(t.fee) || 0 : -(Number(t.fee) || 0));
         if (t.trade_type === "买入") buyBy[k] = (buyBy[k] || 0) + amt;
         if (t.trade_type === "卖出") sellBy[k] = (sellBy[k] || 0) + amt;
@@ -16700,7 +17996,7 @@
      东财这个搜索接口只支持 JSONP（响应里没有 Access-Control-Allow-Origin），
      所以用 <script> 拉回来，不走 fetch。搜不到就返回 null，由用户手填。 */
   let fundLookSeq = 0;
-  function lookupFundCode(name) {
+  function lookupFundCode(name,allMatches=false) {
     const key = String(name || "").trim();
     if (!key) return Promise.resolve(null);
     return new Promise((resolve) => {
@@ -16717,7 +18013,8 @@
       const timer = setTimeout(() => finish(null), 6000);
       window[cb] = (data) => {
         clearTimeout(timer);
-        finish(pickFund((data && data.Datas) || [], key));
+        const rows=(data && data.Datas) || [];
+        finish(allMatches?rows:pickFund(rows,key));
       };
       sc.onerror = () => { clearTimeout(timer); finish(null); };
       sc.src = "https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx?m=1&key=" +
@@ -19754,7 +21051,7 @@
         out=await toolQuote(args.names,links);
         if(!links.some(x=>x?.id==="quote"))links.push(serviceLink("watch"));
       }
-      else if (name === "search_notes") {out = toolNotes(args.keyword, args.days);links.push(serviceLink("news"));}
+      else if (name === "search_notes") {out = toolNotes(args.keyword, args.days);links.push(serviceLink("news"),serviceLink("dailyRecap"));}
       else if (name === "get_transactions") {out = toolTx(args.days, args.code);links.push(serviceLink("tx"));}
       else return JSON.stringify({ error: "没有这个工具：" + name });
       let str = JSON.stringify(out);
@@ -19814,13 +21111,15 @@
     ["annual","投资年度报告","年度报告 年报 年化收益 资金加权 回撤恢复",
       "我的 → 收益分析 → 投资年度报告。选择年份查看资金加权年化收益和回撤恢复情况，期初持仓从接管时起算。",()=>openFundReport()],
     ["review","收益复盘","复盘 月报 月度复盘 年度复盘",
-      "信息 → 复盘，或从「我的 → 收益分析」进入。切换月份或年份查看该期表现。"],
+      "信息 → 复盘 → 月度与年度复盘，或从「我的 → 收益分析」进入。切换月份或年份查看该期表现。"],
+    ["dailyRecap","组合复盘","每日复盘 每日组合复盘 已读复盘 历次复盘",
+      "信息 → 复盘，按日期打开对应的组合复盘。已读内容收在「已读复盘」，估算涨跌以当期复盘原文为准。",()=>serviceTab("alerts","review")],
     ["closed","清仓分析","清仓记录 已清仓 清仓收益",
       "我的 → 清仓分析。查看已清仓资产的历史表现，点资产可继续查看详情。",()=>goClosedPage()],
     ["config","资产配置","配置页 查看配置 配置阶段 资产分布 分类占比 目标偏离 全部收起 全部展开 再平衡",
       "我的 → 资产分布 → 查看配置。对照实际占比、目标和偏离，点分类展开，或一次收起、展开所有分类。预览阶段不会改变实际阶段。"],
     ["ratio","修改比例","目标比例 目标占比 修改目标 调整比例 配置比例 资产比例 改比例 目标配置 仓位比例",
-      "我的 → 资产分布 → 查看配置 → 修改比例。先确认要调整的阶段，编辑各分类的目标比例，核对合计后保存。",()=>openTargetsEditPage(),"修改目标比例"],
+      "设置 → 持仓管理 → 目标比例，或我的 → 资产分布 → 查看配置 → 修改比例。确认阶段后编辑并保存。持仓上行是实际占比，下行是同类基金共用的目标。细分留空随大类，填写时合计应等于大类，0% 表示零目标。",()=>openTargetsEditPage(),"修改目标比例"],
     ["budget","按结余分配","结余分配 结余 投入金额 每月投入 月投入 分配收入",
       "我的 → 资产分布 → 查看配置 → 按结余分配。填写月收入和支出，按当前阶段的目标比例计算每月投入，不会自动记账。",()=>openMonthly()],
     ["catmenu","指数分类","分类管理",
@@ -19829,18 +21128,20 @@
       "设置 → 持仓管理 → 指数分类 → 编辑分类。添加大类或子类后，在「基金归类」中为持仓选择归属。"],
     ["catord","分类排序","分类顺序 大类排序 子类排序",
       "设置 → 持仓管理 → 指数分类 → 分类排序，分别调整大类及子类顺序。"],
-    ["watch","自选行情","自选页 自选排序 自选编辑 删除自选 移除自选 看行情 行情走势 五日图 分时图",
-      "自选 → 点一个标的，可看分时、五日和日周月 K 线。要调整自选顺序或移除标的，先点右上角菜单中的「编辑自选」。",()=>serviceTab("watch")],
+    ["watch","自选行情","自选页 自选排序 自选编辑 删除自选 移除自选 看行情 行情走势 五日图 分时图 备用分时 备用腾讯 自选没数据 行情延迟",
+      "自选 → 点一个标的，可看分时、五日和日周月 K 线。右上角菜单可编辑自选。报价异常时自动重试，恒生科技可用腾讯备用报价，红利低波和黄金9999可用东财备用分时。备用可能延迟，标注行情时间。缓存显示最后有效价，标注行情时间或上次获取时间，最多保留 7 天。没有可靠报价时显示横线。",()=>serviceTab("watch")],
     ["addWatch","添加自选","加自选 加入自选 新增自选 添加指数 添加到自选 自选添加 搜索行情",
-      "自选 → 右上角放大镜，输入名称或代码，核对市场后添加。",()=>openWatchAdd()],
+      "行情页最新价右侧点「＋ 加自选」，显示「已自选」就已加入。也可在自选页点右上角放大镜，按名称或代码搜索添加。",()=>openWatchAdd()],
+    ["quoteLinks","行情相关资产","成分股 成份股 关联基金 相关资产 指数成分 场内基金 场外基金 查看成分股",
+      "自选 → 点指数 → 走势图下方。「成分股」默认按已加载的涨跌幅从高到低排列，缺失项排最后。点表头可切换排序，也可按代码查找、点行看个股行情，返回可继续看原名单。可见行自动刷新，最新价比上次高闪红、低闪绿，数字颜色按当日涨跌幅显示。「关联基金」分场内和场外，点行看行情或净值。「相关资产」看本人持仓，点 ＋ 手动关联。恒生科技、恒生指数和恒生中国企业指数可先看本地名单，点「更新名单」核对公开表，点「刷新报价」单独查价。名单及报价以页面显示的来源和时间为准。",()=>serviceTab("watch"),"打开自选"],
     ["multi","多股同列","多图同屏 多股同屏 同屏对比 同屏看 多图对比",
       "自选 → 多股同列。在同一屏幕比较多个标的的走势，可点进单只行情。",()=>{S.mMode="minute";S.mCache={};servicePage("multi");}],
     ["kline","K 线说明","K线 阳线 阴线 固定纵轴 放大走势 收盘价颜色 K线平移 K线滑动 K线游标 十字游标 十字线",
       "自选 → 点标的 → 日 K、周 K 或月 K。在主图左右滑动查看历史，按住 0.5 秒再滑动查看十字游标。成交量区不再拖动时间轴。双指捏合缩放，点「放大走势」可按可见区间调整纵轴。蜡烛按本期开收着色，红实心为阳，绿空心为阴。底部收盘数字与上一期收盘比较，平盘或无前收用默认色。",()=>serviceTab("watch"),"打开自选"],
     ["news","信息与公告","公告 信息页 消息中心 已读",
-      "信息 → 公告，可点开查看详情。「全部标为已读」还会处理提醒，操作前请先检查。",()=>serviceTab("alerts","notice")],
+      "信息 → 公告。橙点表示未读，同一代码的公告会合并。点击查看这只基金的全部变化并标记该组已读，左滑只删除所选一条。「公告标为已读」只处理公告。信息 → 提醒，可单独处理或确认批量忽略，分红与定投需分别核对。",()=>serviceTab("alerts","notice")],
     ["div","分红记录","分红到账 分红没到 分红未到 分红 分红再投资 红利再投",
-      "信息 → 分红，核对权益登记日、发放日和实际到账方式。再到交易流水核对是否已有记录，避免重复记账。",()=>serviceTab("alerts","div")],
+      "信息 → 分红，待确认的显示在上方。展开「已录入分红」可查看已入账记录，点开核对流水，避免重复记账。",()=>serviceTab("alerts","div")],
     ["pol","政客持仓","政客 佩洛西",
       "信息 → 关注 → 政客持仓。按页面显示的披露时间查看。"],
     ["targets","止盈线","止盈 回落幅度 分批止盈",
@@ -19868,7 +21169,9 @@
     ["account","账号与安全","改密码 修改密码 登录密码 忘记密码 自动登录 注销 账户安全",
       "设置 → 账号与安全，可改登录密码和自动登录。注销会清空账号数据，请先导出完整备份。",()=>openSettings("account")],
     ["manage","持仓管理","编辑持仓 持仓信息",
-      "设置 → 持仓管理，可编辑持仓信息，管理指数分类与基金归属。",()=>openSettings("manage")],
+      "设置 → 持仓管理，或点持仓列表右上角的管理图标。可调整指数分类、目标比例或查看持仓档案。持仓状态跟随交易流水，记错时请修改对应流水。",()=>openSettings("manage")],
+    ["holdArchive","持仓档案","空白档案 清理档案 清理空白档案 观望档案 观望持仓 删除持仓档案",
+      "设置 → 持仓管理 → 持仓档案。可查看观望和已清仓记录。只有没有资产、流水及相关记录的空白观望档案可以清理。确认后先备份、再核对，已清仓记录会保留。"],
     ["alerts","提醒与通知","提醒通知 系统通知 消息提醒 通知权限 推送 提醒设置",
       "设置 → 提醒与通知 → 提醒通知。系统通知需授权，应用开启时才能接收。也可在此查看每只的提醒条件。",()=>openSettings("alerts")],
     ["market","行情设置","行情源 数据源 行情来源 行情接口 妙想 切换源 换源 净值来源",
@@ -21180,21 +22483,20 @@
     };
   });
   $("backBtn").onclick = () => {
-    /* 编辑模式下返回 = 退出编辑（不保存草稿） */
-    if (S.editMode) { S.editMode = false; S.draft = {}; S._navBack = true; render(); return; }
     if(S.page==="chat" && S.chatFromWeek){
       S.chatFromWeek=false;S.weekThread=null;S.weekFocus=true;S._navBack=true;servicePage("week");return;
     }
     if(S.page==="chat" && S.chatFromHelp){
       S.chatFromHelp=false; S.settingsGroup="about"; S._navBack=true; servicePage("help");return;
     }
+    if(S.page==="quote" && S.qTrail?.length){returnToIndex();return;}
     const origin = S.chatReturn;
     if (origin && origin.page === S.page && (S.page !== "settings" || S.settingsGroup === origin.group)) {
       S.settingsGroup = ""; S.settingsQuery = ""; S.catFrom = null; S.reviewFromInbox = false;
       S.detailCode = null; S.page = "chat"; S._navBack = true;
       render(); return;
     }
-    const backToSettings = { targets: 1, addcfg: 1, tabs: 1, catmenu: 1, sharecheck: 1 };
+    const backToSettings = { targets: 1, addcfg: 1, tabs: 1, catmenu: 1, holdArchive: 1, sharecheck: 1 };
     if (S.page === "ai" && S.aiFrom) {
       /* AI 记账可能是从基金详情页进来的，退回原处而不是回首页 */
       S.page = S.aiFrom.page || null;
@@ -21207,8 +22509,8 @@
     } else if (S.page === "catedit" || S.page === "catord") S.page = "catmenu";
     /* 从配置页「去归类」进来的，返回回配置页；从设置进来的还是回设置 */
     else if (S.page === "catmenu" && S.catFrom === "cfg") { S.catFrom = null; S.page = null; }
-    else if (S.page === "fundtx" && (S.fundTxFrom === "sharecheck" || S.fundTxFrom === "msgdetail")) {
-      S.page = S.fundTxFrom === "sharecheck" ? "sharecheck" : "msgdetail";
+    else if (S.page === "fundtx" && ["sharecheck","msgdetail","holdArchive"].includes(S.fundTxFrom)) {
+      S.page = S.fundTxFrom;
       S.fundTxFrom = null;
     }
     else if (S.page === "review" && S.reviewFromInbox) { S.reviewFromInbox=false; S.page=null; }
@@ -21219,7 +22521,10 @@
       S.page = "multi";
       S.quoteFrom = null;
     }
-    else if (S.page === "cfgTargets") S.page = "config";   // 修改比例是配置页的子页，返回别跳到主 tab
+    else if (S.page === "cfgTargets") {
+      S.page = S.cfgFromManage ? "settings" : "config";
+      S.cfgEditTier = null;
+    }
     else if (S.page) S.page = null;
     else {
       /* 从收益明细这类子页点进详情，返回时回原页，不把人扔回首页 */

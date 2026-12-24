@@ -231,6 +231,24 @@
       const data = unwrap(await q.select());
       return data || [];
     },
+    // 空白档案专用。只执行一次条件删除，不沿用 remove 的按 id 重试或不可见即成功逻辑。
+    async removeEmptyHolding(uid, row, check) {
+      await ensureToken();
+      if (!uid || !row || String(row.owner_id) !== uid || !row.id || row.kind !== "fund" ||
+          row.status !== "观望" || !/^\d{6}$/.test(row.code) ||
+          ![row.shares, row.cost, row.realized].every(x => x != null && String(x).trim() && Number(x) === 0))
+        throw Error("档案不符合清理条件");
+      check();
+      let q = cloud.database.from("holdings").delete().eq("id", row.id).eq("owner_id", uid)
+        .eq("code", row.code).eq("kind", "fund").eq("status", "观望")
+        .eq("shares", 0).eq("cost", 0).eq("realized", 0);
+      for (const k of ["updated_at","name","category","prev_realized","first_buy_date","note","high_rate","stop_peak","stop_stage"]) {
+        if (Object.prototype.hasOwnProperty.call(row, k)) q = row[k] == null ? q.is(k, null) : q.eq(k, row[k]);
+      }
+      const data = unwrap(await q.select());
+      if (!Array.isArray(data) || data.length !== 1 || String(data[0].id) !== String(row.id) ||
+          data[0].code !== row.code || String(data[0].owner_id) !== uid) throw Error("档案已变化或清理结果未确认");
+    },
     /* 比对刚读到的值，并在同一条 UPDATE 中写入。未命中时调用方应重读。 */
     async updateIf(table, id, patch, expected) {
       await ensureToken();
