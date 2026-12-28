@@ -64,27 +64,6 @@
   }
   setTimeout(hideSplash, 7000);
 
-  /* 封面上的那行小字：等净值等久了换一句，别让人以为卡住了 */
-  function setSplashTip(t) {
-    const el = document.querySelector("#splash .sp-tip");
-    if (el) el.textContent = t;
-  }
-
-  /* 等历史净值（最多 ms 毫秒）。封面还盖着的时候用它把小折线要的数据凑齐，
-     超时也放行 —— 真到了再由 boot 里的 navHistReady.then 补画一次。 */
-  function waitNavHist(ms) {
-    /* 返回 true = 真正等到了；false = 超时放行（后面再补画） */
-    return new Promise((res) => {
-      let done = false;
-      const fin = (ok) => { if (!done) { done = true; res(!!ok); } };
-      const t = setTimeout(() => fin(false), ms || 3000);
-      Promise.resolve(navHistReady).then(
-        () => { clearTimeout(t); fin(true); },
-        () => { clearTimeout(t); fin(true); }   // 读失败也算结束，别一直等
-      );
-    });
-  }
-
   /* app.css 现在是 preload 异步套上的（为的是首帧先出封面，见 index.html）。
      真要显示主界面时它通常已经就位；万一慢，等它一下，别让人看到没样式的页面。 */
   function cssReady(ms) {
@@ -103,22 +82,20 @@
     if (window.echarts || window.__ecLoading) return;
     window.__ecLoading = true;
     const sc = document.createElement("script");
-    sc.src = "vendor/echarts.min.js";
+    sc.src = "vendor/echarts.min.js" + (location.protocol==="file:" ? "" : "?rev=42f8329d989b6f65");
     sc.onload = () => {
       window.__ecLoading = false;
       if (S.tab === "me" && !S.page && !S.detailCode && !S.inkChart) drawInkDonut();
       // 正好停在有图表的页面，就重画一次
       try {
-        if (S.page === "pnl" || S.page === "cum" || S.page === "cumonly" || S.page === "review" ||
+        if (S.page === "pnl" || S.page === "trend" || S.page === "cum" || S.page === "cumonly" || S.page === "review" ||
           S.page === "quote" || S.page === "week" || S.page === "fundnav" || S.detailCode) render();
       } catch (e) {}
     };
     sc.onerror = () => { window.__ecLoading = false; };
     document.body.appendChild(sc);
   }
-  // 首屏画完之后再偷偷加载，不挡首屏
-  if ("requestIdleCallback" in window) requestIdleCallback(loadEcharts, { timeout: 3000 });
-  else setTimeout(loadEcharts, 1600);
+  // 行情与资产图表按需加载，停留登录页或仅查看持仓时不请求图表库。
 
   /* ---------- 小工具 ---------- */
   const $ = (id) => document.getElementById(id);
@@ -126,7 +103,6 @@
   const n2 = (v) => (Number(v) || 0).toFixed(2);
   const n4 = (v) => (v == null || v === "" ? "—" : (Number(v) || 0).toFixed(4));
   const money = (v) => (Number(v) || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const money0 = (v) => (Number(v) || 0).toLocaleString("zh-CN", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
   const signed = (v) => (v > 0 ? "+" : "") + n2(v);
   const pct = (v, d) => (v > 0 ? "+" : "") + (v * 100).toFixed(d == null ? 2 : d) + "%";
   const localDate = (d) => {
@@ -167,8 +143,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.378";
-  const APP_BUILD = "2.10.378";
+  const APP_VER = "v2.10.386";
+  const APP_BUILD = "2.10.386";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -245,7 +221,7 @@
     qCode: null,        // 行情详情页正在看的那条（自选里点进来的 q）
     qTrend: null,       // 它当天分时的缓存，切走就丢
     qKl: { day: null, week: null, month: null },   // 日/周/月K 各自的缓存
-    qYest: null,        // 上一交易日行情：按标的/市场日期隔离，与图表日K无关
+    qYest: null,        // 行情对照：按标的、基准日期和日线来源隔离
     qMode: "minute",    // 行情页看的是「分时」还是「日K」
     qTimer: null,       // 行情详情页的刷新定时器
     qGen: 0,            // 行情页渲染代次：上一次没回来的异步任务据此作废
@@ -469,8 +445,7 @@
   async function loadAll() {
     const loadingUser = accountKey();
     const prefsAtRead = S.prefs, writingAtRead = S.prefWrite?.uid === loadingUser;
-    /* 历史净值先发出去，和下面五张表并发 —— 以前是等表全回来才开始读，
-       持仓页那几条小折线就总是慢一步，进去是空的、点了「更新净值」才出来。 */
+    // 历史净值并行加载，详情与重算自行等待。首页只依赖账本和当前持仓。
     navHistReady = bootNavHist();
     const [holdings, txs, states, pnl, divs, cal, ntc] = await Promise.all([
       readWhole("holdings").then(rows=>rows.sort((a,b)=>Number(a.sort_order)-Number(b.sort_order))),
@@ -1002,7 +977,7 @@
       if (rep2.changed) {
         try { await syncPnl(true); } catch (e) {}
         /* 正开着弹层（在填表单）就别打断，等下次 */
-        if (!document.querySelector(".sheet-mask.on")) { try { render(); } catch (e) {} }
+        if (!document.querySelector(".sheet-mask.on")) { try { render("sync"); } catch (e) {} }
       }
     } catch (e) {
     } finally {
@@ -2111,7 +2086,13 @@
     }, 1000);
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {saveWatchPrices(true);return;}
+    if (document.hidden) {
+      clearTimeout(S.qTimer);
+      S.qTimer=null;
+      saveWatchPrices(true);
+      return;
+    }
+    S.qWake?.();
     if (S.tab === "watch" && !S.page && !S.detailCode)refreshWatch(true);
   });
 
@@ -2139,62 +2120,6 @@
     await Promise.all([pollWatchSource(b,"tx",groups.tx),pollWatchSource(b,"em",groups.em),
       ...Array.from(backups.values(),item=>pollWatchBackup(b,item))]);
     if(b===watchBook&&backups.size)saveWatchPrices(b.flush);
-  }
-
-  /* 自选列表的拖动排序：只有按住左侧 \u22ee\u22ee 才能拖（整行可拖会跟滚动打架）。
-     编辑态 CSS 把行高钉死，位移按行高算就跟得上。 */
-  function bindWatchDrag(wrap, onOrder) {
-    if (!wrap) return;
-    let active = false;
-    const rows = Array.prototype.slice.call(wrap.querySelectorAll(".wt-row"));
-    rows.forEach((row) => {
-      const grip = row.querySelector(".wt-grip");
-      if (!grip) return;
-      grip.addEventListener("pointerdown", (e) => {
-        e.preventDefault();
-        if (active || watchSaving() || e.button > 0) return;
-        active = true;
-        const idx0 = rows.indexOf(row);
-        const h = row.offsetHeight || 66;
-        const y0 = e.clientY;
-        let target = idx0;
-        row.classList.add("dragging");
-        try { grip.setPointerCapture(e.pointerId); } catch (err) {}
-        const move = (ev) => {
-          if (ev.pointerId !== e.pointerId) return;
-          const dy = ev.clientY - y0;
-          row.style.transform = "translateY(" + dy + "px)";
-          target = Math.max(0, Math.min(rows.length - 1, idx0 + Math.round(dy / h)));
-          rows.forEach((r, i) => {
-            if (r === row) return;
-            let ty = 0;
-            if (idx0 < target && i > idx0 && i <= target) ty = -h;
-            else if (idx0 > target && i >= target && i < idx0) ty = h;
-            r.style.transform = ty ? "translateY(" + ty + "px)" : "";
-          });
-        };
-        const up = async (ev) => {
-          if (ev.pointerId !== e.pointerId) return;
-          active = false;
-          grip.removeEventListener("pointermove", move);
-          grip.removeEventListener("pointerup", up);
-          grip.removeEventListener("pointercancel", up);
-          grip.removeEventListener("lostpointercapture", up);
-          row.classList.remove("dragging");
-          row.style.transform = "";
-          rows.forEach((r) => { r.style.transform = ""; });
-          if (ev.type !== "pointerup" || target === idx0 || !wrap.isConnected) return;
-          const order = rows.map((r,i) => i);
-          const moved = order.splice(idx0, 1)[0];
-          order.splice(target, 0, moved);
-          await onOrder(order);
-        };
-        grip.addEventListener("pointermove", move);
-        grip.addEventListener("pointerup", up);
-        grip.addEventListener("pointercancel", up);
-        grip.addEventListener("lostpointercapture", up);
-      });
-    });
   }
 
   /* 管理页：列表 + 添加 + 删除 */
@@ -3269,7 +3194,7 @@
   /* 上一交易日按标的所在市场的日期筛选，不按手机时区或日历减一天。
      数据独立于图表日K，首次进入即加载；切视图不改变这个比较基准。 */
   function quoteMarketDay(q, now) {
-    const us = /^us/i.test(q) || /^em:(10[567]\.|100\.(SPX|NDX100|NDX|DJIA)$)/i.test(q);
+    const us = US_QUOTE_CODE.test(q);
     const zone = us ? "America/New_York" : (/^em:100\.N225$/i.test(q) ? "Asia/Tokyo" : "Asia/Shanghai");
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit"
@@ -3285,16 +3210,54 @@
     return d.toISOString().slice(0, 10);
   }
 
-  function quotePreviousChange(rows, before) {
+  // 同一场美股既可能用美东时间，也可能用跨午夜的北京时间。以首笔归属的交易日为准。
+  function quoteTrendDay(q, trend) {
+    const ts = String(trend?.pts?.[0]?.ts || "").replace("T", " ");
+    return fundNavDate(/^\d{4}-\d\d-\d\d \d\d:\d\d/.test(ts) ? fiveTradeDay(q, ts) : trend?.date);
+  }
+  function quoteWatchDay(q, quote) {
+    if (!quote || quote.err) return "";
+    const stamp = new Date(Number(quote.quotedAt));
+    return stamp > 0 ? quoteMarketDay(q, stamp) : fundNavDate(quote.day);
+  }
+  function usQuoteClosed(day, market) {
+    if (day !== market) return day < market;
+    const utcHour = US_EARLY_CLOSE_UTC[day];
+    if (utcHour) return Date.now() >= Date.parse(day + "T00:00:00Z") + utcHour * 3600000;
+    const hour = new Intl.DateTimeFormat("en-US", {
+      timeZone:"America/New_York", hour:"2-digit", hourCycle:"h23"
+    }).format(new Date());
+    return Number(hour) >= 16;
+  }
+  function quoteComparison(q) {
+    const market = quoteMarketDay(q), shelf = S.qShelf?.q === q ? S.qShelf : null;
+    const us = US_QUOTE_CODE.test(q), dated = us || !!shelf?.hasQuoteFunds;
+    let day = market;
+    if (dated) {
+      // 未开新一场时，纽约跨零点也不移动基准。只采用同标的、未过期的交易日证据。
+      const last = S.qFive?.sessions?.at(-1)?.day;
+      const recent = d => d && d <= market && Date.parse(market) - Date.parse(d) <= WATCH_MAX_AGE ? d : "";
+      day = recent(quoteTrendDay(q, S.qTrend)) || recent(quoteWatchDay(q, S.wq?.[q] || S.wq?.[quoteIdentity(q)])) ||
+        recent(fundNavDate(last)) || market;
+    }
+    // 手动关联的基金可能先于美股收市公布。收市前不拿盘中变动冒充整日涨跌。
+    const nav = shelf?.navDay || "";
+    const wait = !!nav && (nav > market || (us && !usQuoteClosed(nav, market)));
+    const pref = srcPref("day");
+    const key = q + "|" + pref + "|" + (nav ? (wait ? "wait:" : "nav:") + nav : "prev:" + day);
+    return {day, nav, dated, pref, key, wait};
+  }
+
+  function quotePreviousChange(rows, before, nav) {
     const byDate = {};
     (rows || []).forEach((r) => {
       const d = String(r.d || "").slice(0, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d >= before || !(Number(r.c) > 0) || !isFinite(r.c)) return;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || (nav ? d > nav : d >= before) || !(Number(r.c) > 0) || !isFinite(r.c)) return;
       const dt = new Date(d + "T00:00:00Z");
       if (dt.getUTCDay() >= 1 && dt.getUTCDay() <= 5 && dt.toISOString().slice(0, 10) === d) byDate[d] = r;
     });
     const dates = Object.keys(byDate).sort();
-    if (!dates.length) return null;
+    if (!dates.length || (nav && dates[dates.length - 1] !== nav)) return null;
     const last = byDate[dates[dates.length - 1]];
     const raw = last.pct;
     let pct = raw != null && String(raw).trim() !== "" && isFinite(Number(raw)) ? Number(raw) : null;
@@ -3306,17 +3269,23 @@
   }
 
   // 只用同一标的、同一市场当日的昨收核对。周末或开盘前看到的上次分时，其昨收属于更早一天。
-  function quotePreviousIssue(q, day, result) {
+  function quotePreviousIssue(q, day, result, nav) {
+    if (nav) {
+      if (result?.date !== nav || !Number.isFinite(result.pct)) return nav + " 暂无同日行情";
+      // 净值日有可能早于昨收好几天。只有确为上一交易日时才拿当前昨收校验。
+      day = quoteComparison(q).day;
+      const sessions = S.qFive?.sessions, i = sessions?.findIndex(s => s.day === day);
+      if (nav !== quotePriorWeekday(day) && !(i > 0 && sessions[i-1].day === nav)) return "";
+    }
     if (!result || !Number.isFinite(result.pct)) return "上一交易日数据不足";
     const gap = result.date !== quotePriorWeekday(day);
     const uncertain = "行情日期 " + result.date + "，尚未确认上一交易日";
     if (S.qCode !== q || /^jj/.test(q)) return gap ? uncertain : "";
-    const trend = S.qTrend, point = trend?.pts?.[0]?.ts;
-    const trendDay = point && /^\d{4}-\d\d-\d\d /.test(point) ? fiveTradeDay(q, point) : trend?.date;
+    const trend = S.qTrend, trendDay = quoteTrendDay(q, trend);
     const quote = S.wq?.[q] || S.wq?.[quoteIdentity(q)];
     let ref = trendDay === day ? Number(trend.preClose) : NaN;
     if (!(ref > 0) && quote && !quote.err) {
-      const quotedDay = quote.quotedAt > 0 ? quoteMarketDay(q, new Date(quote.quotedAt)) : quote.day;
+      const quotedDay = quoteWatchDay(q, quote);
       if (quotedDay === day) {
         ref = Number(quote.preClose);
         if (!(ref > 0) && Number.isFinite(quote.chg)) ref = quote.price - quote.chg;
@@ -3326,7 +3295,7 @@
     if (ref > 0 && (!Number.isFinite(result.close) || Math.abs(result.close - ref) > .5 * 10 ** -precision + 1e-8)) {
       return result.date + " 收盘价与当前行情昨收不符";
     }
-    if (gap) {
+    if (gap && !nav) {
       // 长假后需已有的五日相邻交易日和当日昨收共同佐证。没有证据时不猜休市日，不额外请求日历。
       const sessions = S.qFive?.sessions, i = sessions?.findIndex(s => s.day === day);
       if (!(ref > 0 && i > 0 && sessions[i-1].day === result.date)) return uncertain;
@@ -3369,10 +3338,10 @@
     });
   }
 
-  async function quoteDailyRows(q, before) {
+  async function quoteDailyRows(q, before, nav) {
     const end = new Date(before + "T00:00:00Z");
     end.setUTCDate(end.getUTCDate() - 1);
-    const cutoff = end.toISOString().slice(0, 10);
+    const cutoff = nav || end.toISOString().slice(0, 10);
     const pref = srcPref("day");
     if (pref === "cache") throw new Error("缓存暂无可确认的上一交易日行情");
     let issue = "";
@@ -3386,7 +3355,7 @@
           const d = j && j.data && j.data[symbol];
           const rows = d && (d.qfqday?.length ? d.qfqday : d.day);
           const out = (rows || []).map((x) => ({ d: x[0], c: Number(x[2]) }));
-          issue = quotePreviousIssue(q, before, quotePreviousChange(out, before));
+          issue = quotePreviousIssue(q, before, quotePreviousChange(out, before, nav), nav);
           if (!issue) return out;
         }
       } catch (e) {}  // 腾讯不覆盖的标的，继续查东财候选
@@ -3404,14 +3373,14 @@
           const a = String(x).split(",");
           return { d: a[0], c: Number(a[2]), pct: a[8] };
         });
-        issue = quotePreviousIssue(q, before, quotePreviousChange(out, before));
+        issue = quotePreviousIssue(q, before, quotePreviousChange(out, before, nav), nav);
         if (!issue) return out;
       } catch (e) {}
     }
     throw new Error(issue || "暂未取得上一交易日行情");
   }
 
-  async function loadQuotePrevious(q, before) {
+  async function loadQuotePrevious(q, before, nav) {
     if (q.indexOf("jj") === 0) {
       /* 场外基金净值可能晚公布。用实际市场交易日作日期基准；
          当天应有的净值未公布时不拿更早净值冒充昨日。 */
@@ -3425,8 +3394,8 @@
       }
       return { date: target.date, pct: Number(row.pct) };
     }
-    const rows = await quoteDailyRows(q, before);
-    const result = quotePreviousChange(rows, before);
+    const rows = await quoteDailyRows(q, before, nav);
+    const result = quotePreviousChange(rows, before, nav);
     if (!result) throw new Error("上一交易日数据不足");
     return { ...result, rows };
   }
@@ -3519,7 +3488,7 @@
   }
 
   /* 妙想按表格同一行的日期、收盘价、涨跌幅核对；不能把首个「涨跌额」当成昨日百分比。 */
-  async function mxPrevChange(q, day) {
+  async function mxPrevChange(q, day, nav) {
     if (!(S.prefs && S.prefs.mxKey)) return null;
     /* 妙想要「人话名称」才认得出标的，从自选/相关资产里取 label */
     const list = (S.watch || []).concat(S.holdIndex || [], S.holdFunds || []);
@@ -3538,8 +3507,8 @@
         d: String(d).trim().replace(/^(\d{4})[-\/年]?(\d\d)[-\/月]?(\d\d)日?$/, "$1-$2-$3"),
         c: Number(String(prices[i]).replace(/,/g, "")), pct: String(pcts[i] ?? "").replace(/[％%]$/, "")
       }));
-      const result = quotePreviousChange(rows, day);
-      if (!quotePreviousIssue(q, day, result)) return { ...result, rows };
+      const result = quotePreviousChange(rows, day, nav);
+      if (!quotePreviousIssue(q, day, result, nav)) return { ...result, rows };
     }
     return null;
   }
@@ -3547,25 +3516,43 @@
   async function fetchYest() {
     const q = S.qCode;
     if (!q || S.page !== "quote") return;
-    const day = quoteMarketDay(q);
-    const pref = srcPref("day"), key = q + "|" + day + "|" + pref;
+    const {day, nav, pref, key, wait} = quoteComparison(q);
     const old = S.qYest;
     if (old && old.key === key) {
       fillYest();
       if (old.status !== "error" || Date.now() - old.at < 60000) return;
     }
-    const state = { key: key, q: q, day: day, status: "loading", result: null, error: "", at: Date.now() };
+    const state = { key, q, day, nav, pref, status: wait ? "waiting" : "loading",
+      result: null, error: wait ? nav + " 尚未收盘" : "", at: Date.now() };
     S.qYest = state;
     fillYest();
+    if (wait) return;
     const current = () => S.qYest === state && S.qCode === q && S.page === "quote" &&
-      quoteMarketDay(q) === day && srcPref("day") === pref;
+      quoteComparison(q).key === key;
     try {
+      // 分时晚到或关联发生变化时，先在同源同标的已取到的日线中重新定位，不按基金逐一请求。
+      if (old?.q === q && old.pref === pref) {
+        let history = old.result;
+        if (old.pending && !nav && !old.nav && day < old.day) {
+          // 首屏分时先回来且比日历日早一场，先等在途的多日日线，避免同时重复取数。
+          history = await old.pending.catch(() => null);
+          if (!current()) return;
+        }
+        if (history?.rows) {
+          const prior = quotePreviousChange(history.rows, day, nav);
+          if (!quotePreviousIssue(q, day, prior, nav)) {
+            state.result = { ...prior, rows: history.rows, cached: history.cached };
+            state.status = "ready";
+            return;
+          }
+        }
+      }
       // 历史缓存的截止日只说明缓存范围，不能证明它仍是上一交易日。
       if (pref === "cache" || pref === "auto") {
         const ck = await cachedKline(q, 10, 101).catch(() => null);
         if (!current()) return;
-        const cached = quotePreviousChange(ck?.rows, day);
-        const issue = quotePreviousIssue(q, day, cached);
+        const cached = quotePreviousChange(ck?.rows, day, nav);
+        const issue = quotePreviousIssue(q, day, cached, nav);
         if (!issue) {
           state.result = { ...cached, rows: ck.rows, cached: true };
           state.status = "ready";
@@ -3573,9 +3560,10 @@
         }
         if (pref === "cache") throw new Error("历史缓存" + (ck?.asOf ? "截至 " + ck.asOf : "") + "，" + issue);
       }
-      const result = await loadQuotePrevious(q, day);
+      state.pending = loadQuotePrevious(q, day, nav);
+      const result = await state.pending;
       if (!current()) return;
-      const issue = quotePreviousIssue(q, day, result);
+      const issue = quotePreviousIssue(q, day, result, nav);
       if (issue) throw new Error(issue);
       state.result = result;
       state.status = "ready";
@@ -3585,10 +3573,10 @@
          只在用户填了 Key 时才走，没填就保持原来的报错。 */
       let got = null;
       if (pref === "auto" && !/^jj/.test(q)) {
-        try { got = await mxPrevChange(q, day); } catch (e2) { got = null; }
+        try { got = await mxPrevChange(q, day, nav); } catch (e2) { got = null; }
       }
       if (!current()) return;
-      if (got && !quotePreviousIssue(q, day, got)) {
+      if (got && !quotePreviousIssue(q, day, got, nav)) {
         state.result = got;
         state.status = "ready";
         state.error = "";
@@ -3597,6 +3585,7 @@
         state.error = e && e.message ? e.message : "暂未取得上一交易日行情";
       }
     } finally {
+      delete state.pending;
       if (current()) { state.at = Date.now(); fillYest(); refreshFiveColors(); }
     }
   }
@@ -3605,10 +3594,11 @@
     const el = $("qYest");
     if (!el) return;
     const state = S.qYest;
-    const current = state && state.q === S.qCode && state.day === quoteMarketDay(S.qCode);
+    const plan = quoteComparison(S.qCode);
+    const current = state && state.key === plan.key;
     // 分时可能晚于日线到达。新昨收与已有结果矛盾时，立即撤下数值；自动模式可跳过旧缓存再取一次。
     if (current && state.status === "ready") {
-      const issue = quotePreviousIssue(state.q, state.day, state.result);
+      const issue = quotePreviousIssue(state.q, plan.day, state.result, plan.nav);
       if (issue) {
         state.at = state.result?.cached && srcPref("day") === "auto" ? 0 : Date.now();
         state.status = "error";
@@ -3617,18 +3607,20 @@
       }
     }
     const result = current && state.status === "ready" ? state.result : null;
-    let txt = "昨日涨跌 " + (current && state.status === "error" ? "待更新" : "加载中");
+    const caption = plan.nav ? plan.nav.slice(5) + " 涨跌 " : plan.dated ? "上日涨跌 " : "昨日涨跌 ";
+    let txt = caption + (current && state.status === "waiting" ? "待收盘" :
+      current && state.status === "error" ? "待更新" : "加载中");
     let cls = "", title = current ? state.error : "";
     if (result) {
       const n = Number(result.pct.toFixed(2));  // -0.00 归零；真正为零使用中性色
-      const caption = result.date === quotePriorWeekday(state.day) ? "昨日涨跌 " : result.date.slice(5) + " 涨跌 ";
-      txt = caption + (n > 0 ? "+" : "") + n.toFixed(2) + "%";
+      const label = plan.dated || result.date !== quotePriorWeekday(plan.day) ? result.date.slice(5) + " 涨跌 " : "昨日涨跌 ";
+      txt = label + (n > 0 ? "+" : "") + n.toFixed(2) + "%";
       cls = n > 0 ? " up" : (n < 0 ? " down" : "");
-      title = "上一交易日：" + result.date + "；当日涨跌幅";
+      title = (plan.nav ? "对应基金净值日 " : "上一交易日 ") + result.date + " 的行情涨跌幅";
     }
     el.textContent = txt;
     el.className = "qyest" + cls;
-    el.title = title || "上一交易日涨跌幅，按标的市场日期计算";
+    el.title = title || (plan.nav ? "按相关基金净值日对照" : "上一交易日涨跌幅，按标的市场日期计算");
   }
 
   function refreshFiveColors() {
@@ -3900,6 +3892,12 @@
           if(now>=sess.closeAt){lab="已收盘";cl="closed";}
           else if(now<sess.closeAt-sess.max*60000){lab="未开盘";cl="pre";}
           else {lab="盘中";cl="live";}
+        } else if (US_QUOTE_CODE.test(q) && quoteTrendDay(q,t)) {
+          // 普通美股日也显示美东交易日。北京时间的末笔常在次日凌晨。
+          sd = quoteTrendDay(q,t);
+          const done = usQuoteClosed(sd, quoteMarketDay(q));
+          lab = done ? "已收盘" : "盘中";
+          cl = done ? "closed" : "live";
         } else if (sd === td0) {
           if(hkNow) {
             const now=minOf(hkNow.slice(11,16));
@@ -5040,8 +5038,8 @@
     const kind=s.tab==="funds"?s.kind:s.tab;
     return s.lists[kind] || (s.lists[kind]=newQuoteList(s.q,s.key,kind));
   }
-  function matchQuoteRows(list) {
-    const term=list.filter.toUpperCase();
+  function matchQuoteRows(list,query=list.filter) {
+    const term=query.toUpperCase();
     const rows=term?list.rows.filter(r=>
       [watchCodeLabel(r.q),r.value?.name,r.name].some(t=>t&&t.toUpperCase().includes(term))):list.rows;
     return rows;
@@ -5151,7 +5149,7 @@
     html+='<div class="ql-meta"><span>'+esc(meta)+(list.source?'<span class="ql-source">'+esc(list.source)+'</span>':"")+'</span>'+
       (list.rows.length?action("lookup",stocks?"更新名单":"查找更多"):"")+'</div>';
     if(stocks && list.rows.length>20)html+='<div class="ql-search"><input type="search" id="qlTerm" maxlength="40" aria-label="搜索成分股" placeholder="代码或已加载的名称" value="'+esc(list.filter)+'">'+
-      action("filter","查找")+(list.filter?action("reset","清除"):"")+'</div>';
+      action("filter","查找")+'</div><div id="qlPicks" class="local-picks" hidden></div>';
     const summary=shown.length<total?"已载 "+shown.length+"/"+total+" · 按已载排序":list.filter?"匹配 "+shown.length+" 只":"";
     if(total)html+='<div class="ql-meta"><span>'+(summary?'<span>'+esc(summary)+'</span>':"")+'<span class="ql-time">'+(list.asOf?"查询 "+esc(list.asOf):"")+
       '</span></span>'+action("refresh","刷新报价")+'</div>';
@@ -5182,7 +5180,37 @@
       if(shown.length<total)html+='<div class="ql-more">'+action("more","加载更多 · 还有 "+(total-shown.length)+" 只")+'</div>';
     }
     if(!stocks&&total)html+='<div class="ql-note">'+(s.key?"按产品资料和主题关联，可能跟踪不同指数。":"按名称匹配，跟踪指数和联接关系以基金资料为准。")+'</div>';
+    const prior=panel.querySelector("#qlTerm");
+    const draft=stocks && prior && prior===document.activeElement && !list.busy && prior.value!==list.filter ?
+      {value:prior.value,start:prior.selectionStart,end:prior.selectionEnd} : null;
     panel.innerHTML=html;
+    const term=panel.querySelector("#qlTerm");
+    if(term){
+      const picks=$("qlPicks");
+      const redraw=bindLocalSearch(term,picks,()=>{
+        const key=term.value.trim();
+        if(!key){
+          picks.hidden=true;picks.replaceChildren();
+          if(list.filter && !list.busy){
+            list.filter="";
+            drawQuoteList(s,list);
+            $("qlTerm")?.focus({preventScroll:true});
+          }
+          return;
+        }
+        const matches=matchQuoteRows(list,key).slice(0,6);
+        picks.innerHTML=matches.map(row=>'<button type="button" data-asset="'+esc(row.q)+'"><span>'+
+          esc(row.value?.name||row.name||watchCodeLabel(row.q))+'</span><b>'+esc(watchCodeLabel(row.q))+'</b></button>').join("") ||
+          '<div class="ql-empty">没有匹配项，试试股票代码</div>';
+      });
+      const clear=$("qlTermClear");
+      clear.dataset.load="reset";
+      term.readOnly=clear.disabled=!!list.busy;
+      if(draft && !list.busy){
+        term.value=draft.value;redraw();
+        term.focus({preventScroll:true});term.setSelectionRange(draft.start,draft.end);
+      }
+    }
     if(stocks&&shown.length&&!list.busy) {
       if(previous)panel.querySelectorAll(".ql-row").forEach((el,i)=>flashMember(el,previous.get(shown[i].q),shown[i].value));
       startMemberFeed(s,list,panel,shown);
@@ -5306,8 +5334,8 @@
       }
     });
     root.addEventListener("keydown",e=>{
-      if(e.target.id==="qlTerm"&&e.key==="Enter"&&!e.isComposing){
-        e.preventDefault();root.querySelector('[data-load="filter"]')?.click();
+      if(e.target.id==="qlTerm"&&e.key==="Enter"&&!e.isComposing&&e.keyCode!==229){
+        e.preventDefault();e.target.blur();root.querySelector('[data-load="filter"]')?.click();
       }
     });
     select();
@@ -5320,6 +5348,43 @@
       qKl:prev.kl,qTrend:prev.trend,qFive:prev.five,qYest:prev.yest});
     render();
     window.scrollTo(0,prev.scroll);
+  }
+
+  // 按下方实际展示的那笔收益匹配净值日。取数和零收益退回规则沿用持仓页，
+  // 不用持仓的最新净值日倒推历史，也不从 QDII 记账日固定减一天。
+  function quoteFundDays(funds) {
+    const shown = new Map(), books = new Set();
+    if (!funds.length) return shown;
+    const daily = lastDayPnl(), now = today();
+    for (const h of funds) {
+      const code = String(h.code);
+      let amount = daily(code), book = daily.dateOf(code);
+      if (amount == null) continue;
+      if (book === now && Math.abs(amount) < 0.0005) {
+        const prev = daily.prevOf(code);
+        if (prev && Math.abs(prev.pnl) >= 0.0005) { amount = prev.pnl; book = prev.d; }
+      }
+      shown.set(code, {amount, book, nav:"", dates:new Set(), pending:false, incomplete:false});
+      books.add(book);
+    }
+    // 节后可能有多笔净值合并在同一记账日。只有明确、唯一的净值日能用作对照。
+    for (const r of S.cal || []) {
+      const book = String(r.d || "").slice(0,10);
+      if (!books.has(book)) continue;
+      for (const x of parseDetail(r)) {
+        const row = shown.get(String(Array.isArray(x) ? x[0] : x.code));
+        if (!row || row.book !== book) continue;
+        const meta = Array.isArray(x) ? x[3] : x.meta || x;
+        const nav = fundNavDate(String(meta?.d || "").slice(0,10));
+        if (meta?.pd) row.pending = true;
+        else if (!nav || nav > book) row.incomplete = true;
+        else row.dates.add(nav);
+      }
+    }
+    for (const row of shown.values()) {
+      if (!row.pending && !row.incomplete && row.dates.size === 1) row.nav = [...row.dates][0];
+    }
+    return shown;
   }
 
   function renderQuotePage() {
@@ -5382,34 +5447,31 @@
     /* 手工表 + 名称关键词匹配，去重后一起显示（纯本地，不用等网络） */
     const primary=quoteIdentity(q);
     const relCodes = () => Array.from(new Set(relatedFundCodes(q).concat(primary===q?[]:relatedFundCodes(primary))));
-    /* 第二列：单日收益（2026-12-03 用户要求把 15 日折线换掉）。
-       口径和持仓页 dayCellOf 完全一致：有最新净值的显示「今日」，
-       今天为 0（净值没动）就退回上一交易日显示「昨日」，都没有就写「待更新」。
-       这样能直接对标「这只基金今天涨了多少 vs 指数涨了多少」。
-       ★ 必须在 fundsHtml 之前定义 —— const 有暂时性死区，写在使用后面会直接报错 */
-    const qdPnl = lastDayPnl();
-    const qDayCell = (h) => {
-      const raw = qdPnl(h.code);
-      if (raw == null) return '<b style="color:var(--text3);font-weight:500">待更新</b>';
-      let dv = Number(raw) || 0;
-      let isToday = qdPnl.dateOf(h.code) === today();
-      if (isToday && Math.abs(dv) < 0.0005) {
-        const pv = qdPnl.prevOf(h.code);
-        if (pv && Math.abs(Number(pv.pnl)) >= 0.0005) { dv = Number(pv.pnl); isToday = false; }
-      }
+    const qDayCell = (h, row) => {
+      if (!row) return '<b style="color:var(--text3);font-weight:500">待更新</b>';
+      const dv = row.amount;
       const v = val(h);
       const rate = v > 0 ? dv / v * 100 : 0;
       const col = Math.abs(dv) < 0.005 ? "var(--text3)" : toneColor(dv);
       const rc = Math.abs(rate) < 0.005 ? "var(--text3)" : toneColor(rate);
-      /* 第一行「今日 -3.62」（标签在前），第二行收益率 */
-      return "<b><span>" + (isToday ? "今日" : "昨日") + "</span>" +
+      const label = row.nav ? row.nav.slice(5) : row.pending ? "暂记" : row.dates.size > 1 ? "多日" : "日期待核";
+      const tip = (row.nav ? "净值日 " + row.nav : row.pending ? "净值未出，暂记收付" :
+        row.dates.size > 1 ? "含多个净值日 " + [...row.dates].sort().join("、") : "净值日待核") + " · 记账日 " + row.book;
+      return '<b><span title="' + esc(tip) + '">' + label + "</span>" +
         '<em style="color:' + col + '">' + (dv > 0 ? "+" : "") + n2(dv) + "</em></b>" +
         '<span style="color:' + rc + '">' + (rate > 0 ? "+" : "") + rate.toFixed(2) + "%</span>";
     };
 
+    let shownCal, shownHoldings, shownDay;
     const fundsHtml = () => {
+      shownCal = S.cal; shownHoldings = S.holdings; shownDay = today();
       const holdMap = new Map(held().map(h => [String(h.code),h]));
       const relFunds = relCodes().map(c => holdMap.get(String(c))).filter(Boolean);
+      const shown = quoteFundDays(relFunds);
+      // 仅比较本人相关基金，不让成分股、公开产品或无关的持仓改变日期。
+      const dates = isJj ? [] : relFunds.filter(h => h.kind === "fund").map(h => shown.get(String(h.code))?.nav);
+      S.qShelf.hasQuoteFunds = dates.length > 0;
+      S.qShelf.navDay = dates[0] && dates.every(d => d === dates[0]) ? dates[0] : "";
       return !holdMap.size ? '<div class="ql-empty">暂无持仓，买入记账后可在这里关联。</div>'
       : '<div>' +
           /* 标题和列名挤在同一行：省掉一整行高度，标签还正好压在自己那列上面 */
@@ -5433,7 +5495,7 @@
             const v = val(h), pf = pnlOf(h), rt = rateOf(h) * 100;
             return '<div class="qf-row tapable" data-fund="' + esc(h.code) + '">' +
               '<div class="qf-nm"><b>' + esc(h.name || h.code) + "</b><span>" + esc(h.code) + "</span></div>" +
-              '<div class="qf-day">' + qDayCell(h) + "</div>" +
+              '<div class="qf-day">' + qDayCell(h, shown.get(String(h.code))) + "</div>" +
               '<div class="qf-v"><b>' + n2(v) + "</b></div>" +
               '<div class="qf-r"><b style="color:' + toneColor(pf) + '">' + signed(pf) + "</b>" +
                 '<span style="color:' + toneColor(rt) + '">' + (rt > 0 ? "+" : "") + rt.toFixed(2) + "%</span></div>" +
@@ -5523,8 +5585,22 @@
       const tt = S.qTrend;
       if (!tt || !tt.pts || !tt.pts.length) return null;
       const ts = String(tt.pts[tt.pts.length - 1].ts || "");
-      const ms = Date.parse(ts.replace(" ", "T") + ":00");
-      return isFinite(ms) ? Date.now() - ms : null;
+      // 美股常规交易时段的墙上时间与跨夜的北京时间不重叠。只校正轮询，不改图点。
+      const iso = ts.trim().replace(" ", "T");
+      let ms = Date.parse(iso);
+      if (US_QUOTE_CODE.test(q) && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/.test(iso)) {
+        const hr = Number(iso.slice(11,13));
+        ms = Date.parse(iso+"+08:00");
+        if (hr >= 9 && hr <= 16) {
+          const utc = Date.parse(iso+"Z");
+          if (!Number.isFinite(utc)) return null;
+          try {
+            const clock = new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",hour:"2-digit",hourCycle:"h23"});
+            ms = utc + (hr - Number(clock.format(utc))) * 3600000;
+          } catch (e) { return null; }
+        }
+      }
+      return Number.isFinite(ms) ? Date.now() - ms : null;
     };
     const updateHead = (tt) => {
       const c = calc(tt, S.qKl[S.qMode === "minute" ? "day" : S.qMode]);
@@ -5681,7 +5757,9 @@
     const heldPanel = $("qlHeld"), heldOwner = accountKey();
     const activeHeld = () => heldOwner === accountKey() && heldPanel === $("qlHeld") && S.qCode === q && S.page === "quote";
     heldPanel.addEventListener("relatedchange", () => {
-      if (activeHeld()) heldPanel.innerHTML = fundsHtml();
+      if (!activeHeld()) return;
+      heldPanel.innerHTML = fundsHtml();
+      fetchYest();
     });
     heldPanel.onclick = e => {
       if (!activeHeld()) return;
@@ -5748,18 +5826,29 @@
     if (S.qTrend) { showChart(); msg(""); paint(); }
     else if (S.qMode === "five" && S.qFive) { showChart(); paint(); }
     else if (S.qMode !== "minute" && S.qKl[S.qMode]) { showChart(); paint(); }
-    clearInterval(S.qTimer);
     /* 平时 3 秒刷一次；如果画的是上一个交易日（今日还没开盘），放慢到 30 秒 ——
        不空转，开盘那一刻最多半分钟也能自动切回当天 */
+    let fetching = false;
+    const active = () => S.qWake === loop && S.qGen === gen && S.page === "quote" &&
+      !S.detailCode && S.qCode === q && heldOwner === accountKey() && !document.hidden;
     const loop = async () => {
-      await boot();
-      if (S.qGen !== gen || S.page !== "quote" || S.qCode !== q) return;
-      fetchYest();   // 页面跨市场日期后更新比较基准；成功结果复用，失败限频重试
+      if (!active() || fetching) return;
+      clearTimeout(S.qTimer);
+      S.qTimer = null;
+      fetching = true;
+      try { await boot(); } finally { fetching = false; }
+      if (!active()) return;
+      // 复用已有刷新周期，净值重算或北京时间跨日才重新核对下面实际展示的收益。
+      if (activeHeld() && (S.cal !== shownCal || S.holdings !== shownHoldings || today() !== shownDay)) {
+        heldPanel.innerHTML = fundsHtml();
+      }
+      fetchYest();
       /* 数据点还新鲜（15 分钟内）就是盘中，3 秒一刷；否则放慢，不空转 */
       const age = sessionAge();
       const live = age == null ? true : age < 15 * 60 * 1000;
       S.qTimer = setTimeout(loop, live ? 3000 : 30000);
     };
+    S.qWake = loop;
     loop();
   }
 
@@ -6175,7 +6264,7 @@
         if (S.tab === "watch" && !S.page && !S.detailCode) render();
         flash(removed ? "已删除「" + removed.name + "」" : "顺序已保存");
       };
-      bindWatchDrag(body,order => commit(order.map(i => list[i])));
+      bindDragSort(body,order => commit(order.map(i => list[i])),true);
       body.querySelectorAll("[data-wdel]").forEach(b => {
         const i = Number(b.dataset.wdel);
         b.onclick = () => commit(list.filter((_,j) => i !== j),items[i]);
@@ -6890,7 +6979,7 @@
           (fromB ? " · " + fromB + " 只用了备用源" : "") +
           (raised.length ? " · " + raised.length + " 只创新高" : ""));
       }
-      render();
+      render("sync");
     } finally {
       clearTimeout(navGuard);
       S.busy = false;
@@ -7525,19 +7614,9 @@
           /* 净值没拉全、或写库失败就不记版本，下次打开再试 */
           if (!led || led.skipped || (led.missing && led.missing.length) || led.writeErr) return;
           try { localStorage.setItem("fund.pnlVer", String(PNL_VER)); } catch (e) {}
-          render();
+          render("sync");
         }).catch(() => {});
       }, 1500);
-      /* 封面还在的时候把历史净值等一等：那几条小折线要用它。
-         不等的话就是「进去是空的 → 点更新净值才出现」。最多等 3 秒。
-         登录后进 App 时封面早就撤了（停在「加载中…」），那就不等，免得干瞪眼 */
-      let navWaited = false;
-      if (!splashGone) {
-        const tipTimer = setTimeout(() => setSplashTip("正在同步净值…"), 400);
-        navWaited = await waitNavHist(3000);
-        clearTimeout(tipTimer);
-        render();                      // 净值到了再补一帧，进去就是完整的
-      }
       pushNotice();
       checkUpdate(true);
       /* 「每次进入」不只是冷启动：PWA 挂在后台几天再点开，那次检查早就过期了。
@@ -7551,16 +7630,6 @@
       });
       window.addEventListener("pageshow", (e) => { if (e.persisted) updTick(); });
       if (S.fresh && !guideOff()) setTimeout(openGuide, 600);
-      /* 净值回得太晚（超过上面那 3 秒）的情况：人已经在看了，补画一次让小折线出现。
-         只在「持仓首页 + 没有任何弹层」时做，别打断正在操作的人 */
-      navHistReady.then(() => {
-        if (S.detailCode) { try { drawChart(Number(S.detailWin || "30")); } catch (e) {} return; }
-        if (navWaited) return;         // 封面期间已经等到并补过一帧了
-        if (S.tab !== "holdings" || S.page) return;
-        const mask = $("sheetMask");
-        if (mask && mask.classList.contains("on")) return;
-        try { render(); } catch (e) {}
-      });
       await cssReady(1500);            // 样式到位再撤封面，避免闪一下裸页面
       hideSplash();                    // 数据齐了，撤掉封面
       /* 到账日已到的分红直接入账，别等人一条条点确认 */
@@ -7592,24 +7661,36 @@
   async function forceUpdate() {
     if (nativeUpdate(false)) return;
     flash("正在清除缓存…", 1500);
+    const u = new URL(location.href), base = new URL("./",u);
     try {
       if ("serviceWorker" in navigator) {
         const rs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(rs.map((r) => r.unregister().catch(() => {})));
-      }
-      if (window.caches) {
-        const ks = await caches.keys();
-        await Promise.all(ks.map((k) => caches.delete(k).catch(() => {})));
+        const own = rs.filter(r => r.scope===base.href && [r.active,r.waiting,r.installing].some(sw=>
+          sw && new URL(sw.scriptURL).pathname===base.pathname+"sw.js"));
+        await Promise.all(own.map(r => r.unregister().catch(()=>{})));
       }
     } catch (e) {}
-    const u = new URL(location.href);
+    try {
+      if (window.caches) {
+        const prefix="holdings-ui:"+base.pathname+":";
+        const keys=(await caches.keys()).filter(k=>k.startsWith(prefix) ||
+          base.pathname==="/" && /^holdings(?:-v\d+)?$/.test(k));
+        await Promise.all(keys.map(k=>caches.delete(k).catch(()=>{})));
+      }
+    } catch (e) {}
     u.searchParams.set("_t", String(Date.now()));
     location.replace(u.toString());
   }
 
   const BUILD = APP_BUILD;
-  /* 「1499u」→ 1499；只比数字部分，字母后缀只是给人看的 */
-  const buildNum = (v) => parseInt(String(v || "").replace(/\D/g, ""), 10) || 0;
+  // 网页与安卓按主版本、次版本和修订号逐段比较。旧的单段构建号只在同格式间比较。
+  function newerBuild(candidate, current) {
+    const parts = v => /^v?(\d{1,9}(?:\.\d{1,9}\.\d{1,9})?)[a-z]*$/i.exec(String(v).trim())?.[1].split(".").map(Number);
+    const a = parts(candidate), b = parts(current);
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i=0; i<a.length; i++) if (a[i] !== b[i]) return a[i] > b[i];
+    return false;
+  }
 
   /* 检查更新：比对线上 version.json 的构建号。
      分享链接靠 ?sharecode= 鉴权 —— 相对路径请求一旦没捎上它（cookie 没种上、换了浏览器），
@@ -7659,7 +7740,7 @@
     if (!remote) { if (!silent) flash("版本信息缺失"); return; }
     /* 只有线上「更新」才提示。反过来（本地开发版比线上新）不提示，
        不然自己改代码时天天被催更新 */
-    if (buildNum(remote) > buildNum(BUILD)) {
+    if (newerBuild(remote, BUILD)) {
       if (silent) showUpdateBar(info.ver || remote);
       else forceUpdate();
     } else if (!silent) {
@@ -7796,7 +7877,15 @@
     }, D + 40);
   }
 
-  function render() {
+  function render(reason) {
+    // 同步只改数据。表单的草稿、光标和输入法候选留在当前 DOM，离开时正常重绘。
+    if (reason === "sync" && (["txedit","cfgTargets","targets","addcfg","sharecheck","catedit",
+      "catord","ai","chat"].includes(S.page) || S.wedit ||
+      (S.page === "settings" && !S.settingsGroup && S.settingsQuery) ||
+      $("view")?.contains(document.activeElement) && document.activeElement.matches("input,textarea,select,[contenteditable]"))) {
+      updateInboxDot();
+      return;
+    }
     stopMemberFeed();
     if (tabOrder().indexOf(S.tab) < 0) S.tab = "holdings";   // 旧版本存的 tab（比如已下线的「趋势」）自动回落到持仓
 
@@ -7811,6 +7900,12 @@
     const prevRk = S._rk || "";
     S._sameScreen = rk === prevRk;
     S._rk = rk;
+    let txPosition;
+    if (S.page === "tx" || S.page === "fundtx") {
+      const pos = S._sameScreen && reason === "sync" ? txListPosition() : S.txPosition;
+      if (pos && pos.owner === accountKey() && pos.page === S.page && pos.fund === S.fundTxCode) txPosition = pos;
+    }
+    if (S.page !== "txedit") S.txPosition = null;
 
     /* 过渡方向：层数变深 = 进入（新页从右盖上来），变浅 = 返回（当前页往右滑走）。
        层数：四个主 tab 是 0 层，S.page / 基金详情是 1 层。
@@ -7838,8 +7933,14 @@
 
     /* 离开详情页就把它的图表实例销毁。echarts 实例绑在容器 DOM 上，容器被换掉后它不会自己释放，
        来回进出几十次就会攒下几十 MB（实测每次约 225KB），手机上表现为越用越卡。 */
-    if ($("weekReview")&&window.echarts)for(const id of ["wkChart","wkRisk","attrChart"]){
-      const el=$(id);if(el)echarts.getInstanceByDom(el)?.dispose();
+    // 此处即将替换 view，必须在旧节点移除前释放收益图。行情手势仍由原流程管理。
+    if (window.echarts) {
+      for (const id of ["wkChart","wkRisk","attrChart","chartCum","chartAsset","chartDaily","chartRet","pnlBar"]) {
+        const el=$(id);
+        if (el) echarts.getInstanceByDom(el)?.dispose();
+      }
+      S.charts = {};
+      disposeReviewCharts();
     }
     if (S.inkChart) { S.inkChart.dispose(); S.inkChart = null; }
     if (!S.detailCode && S.lastChart) {
@@ -7858,9 +7959,10 @@
     }
     /* 离开行情详情页就停掉分时刷新，不然它在后台还每 3 秒打一次接口 */
     if (S.page !== "quote" && !S.detailCode) { S.qShelf=null;S.qTrail=[]; }
-    if (S.page !== "quote" && S.qTimer) {
-      clearInterval(S.qTimer);
-      S.qTimer = null;
+    // 每次换掉行情 DOM 必须断开旧的唤醒回调，含同页切换标的与重新渲染。
+    clearTimeout(S.qTimer);
+    S.qTimer = S.qWake = null;
+    if (S.page !== "quote") {
       /* 只是点进基金详情的话，把 qCode / 分时缓存留着 —— 返回时能立刻重画；
          真的离开行情页才清 */
       if (!S.detailCode) { S.qTrend = null; S.qCode = null; }
@@ -7950,16 +8052,21 @@
     } else if ($("pageTitle").className) {
       $("pageTitle").className = "";
     }
-    if (S.page === "tx") renderTxPage();
+    if (S.detailCode || S.page === "quote" || S.page === "fundnav") loadEcharts();
+    let signals;
+    if (!isSub && (S.tab === "holdings" || S.tab === "alerts")) {
+      try { signals = inboxSignals(); } catch (e) {}
+    }
+    if (S.page === "tx") renderTxPage(txPosition);
     else if (S.page === "txedit") renderTxEdit();
-    else if (S.page === "fundtx") renderFundTxPage();
+    else if (S.page === "fundtx") renderFundTxPage(txPosition);
     else if (S.page === "funddaily") renderFundDailyPage();
     else if (S.page === "fundnav") renderFundNavPage();
     else if (S.page === "sharecheck") renderShareCheck();
     else if (S.page === "pnl") renderPnlPage();
     else if (S.page === "review") renderReview();
     else if (S.page === "closed") renderClosedPage();
-    else if (S.page === "cum") renderCumPage();
+    else if (S.page === "cum") renderReview(true);
     else if (S.page === "cumonly") renderCumOnlyPage();
     else if (S.page === "trend") renderTrendPage();
     else if (S.page === "help") renderHelpPage();
@@ -7985,8 +8092,8 @@
     else if (S.page === "notice") renderNoticePage();
     else if (S.detailCode) renderDetail(S.detailCode);
     else if (S.page === "config") renderConfig();
-    else if (S.tab === "holdings") renderHoldings();
-    else if (S.tab === "alerts") renderInbox();
+    else if (S.tab === "holdings") renderHoldings(signals);
+    else if (S.tab === "alerts") renderInbox(signals);
     else renderMe();
     /* 「我的」页：头像 + 账号直接放在顶栏右侧，点一下进设置 */
     const onMeTab = S.tab === "me" && !S.page && !S.detailCode;
@@ -8037,7 +8144,7 @@
       td.hidden = !onWatchTab || !S.wedit;
       if (onWatchTab) td.onclick = () => { S.wedit = false; render(); };
     }
-    try { updateInboxDot(); } catch (e) {}
+    try { updateInboxDot(signals); } catch (e) {}
     if (S.keepScroll) {
       S.keepScroll = false;
       /* 从详情页返回列表：回到离开时的位置，而不是甩回顶部。
@@ -8049,6 +8156,11 @@
       }
     } else if (!S._sameScreen) window.scrollTo({ top: 0 });
     fitInkAmounts();
+    if (txPosition) {
+      const anchor = txPosition.id && Array.from($("view").querySelectorAll(".txcard[data-txid]"))
+        .find(el => el.dataset.txid === txPosition.id);
+      window.scrollTo(0, anchor ? window.scrollY + anchor.getBoundingClientRect().top - txPosition.offset : txPosition.top);
+    }
     if (slide) playSlide(slide, ghost);
   }
 
@@ -9332,34 +9444,8 @@
     };
   }
 
-  /* 近 15 个交易日的走势缩略图（天天基金那种小折线），涨红跌绿。
-     窗口拉长到 15 天是为了看出「这波是刚跌还是跌了两周」，7 天太短，
-     一次回调就可能整条线都在跌，看不出位置。 */
-  function sparkline(code, w, h) {
-    const hist = (S.navHist[code] || []).filter((p) => p && p.nav != null);
-    if (hist.length < 2) return "";
-    const pts = hist.slice(-15).map((p) => Number(p.nav));
-    const min = Math.min.apply(null, pts), max = Math.max.apply(null, pts);
-    const span = (max - min) || 1;
-    const step = (w - 3) / Math.max(1, pts.length - 1);
-    let d = "";
-    pts.forEach((v, i) => {
-      const x = 1.5 + i * step;
-      const y = h - 2 - ((v - min) / span) * (h - 4);
-      d += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
-    });
-    const up = pts[pts.length - 1] >= pts[0];
-    return '<svg class="spark" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">' +
-      '<path d="' + d + '" fill="none" stroke="' + (up ? C_UP : C_DOWN) +
-      '" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  }
-
   /* 每次进入持仓默认按收益率降序。手选排序仅保留到离开本页。 */
   const SORT_LABEL = { share: "占比", target: "目标", value: "持有市值", daily: "单日收益", pnl: "持有收益", rate: "收益率" };
-  const CAT_COLOR = {
-    "债券": "#2F5FA8", "A股": "#3D7EDB", "日股": "#9BA8BC", "港股": "#7C6BD0",
-    "黄金": "#C4862B", "标普": "#2E7D5B", "标普100": "#4C8F72", "纳指": "#38A169", "灵活储蓄": "#A3ABB6"
-  };
   /* 条形图左侧的短名：prefs.short（手动改过）> 内置表 > 自动裁剪 */
   /* 短名映射：基金代码 → 条形图上的短名。
      开源版留空 —— 自动裁剪（去基金公司前缀、ETF/联接/指数后缀）已经够用；
@@ -9378,20 +9464,91 @@
     if (s.length > 6) s = s.slice(-5);
     return s || String(h.code).slice(-4);
   }
+  // 本地候选只使用已加载的数据。不会因逐字输入查询行情或提交表单。
+  function bindLocalSearch(input,box,paint) {
+    const wrap=document.createElement("div"),clear=document.createElement("button");
+    wrap.className="local-find";
+    clear.type="button";clear.className="find-clear";clear.id=input.id+"Clear";
+    clear.setAttribute("aria-label","清空搜索");clear.title="清空搜索";clear.textContent="×";
+    input.before(wrap);wrap.append(input,clear);
+    input.setAttribute("aria-controls",box.id);
+    let composing=false,active=null;
+    const reset=()=>{
+      active?.classList.remove("find-active");active=null;
+      input.removeAttribute("aria-activedescendant");
+      clear.hidden=!input.value;
+    };
+    const update=()=>{
+      reset();
+      if(composing)return;
+      box.hidden=false;
+      paint();
+    };
+    const hide=()=>{
+      reset();
+      if(input.value)box.hidden=true;
+      if(input.id==="manualSearch" && $("manualChapters"))$("manualChapters").hidden=false;
+    };
+    clear.onpointerdown=e=>e.preventDefault();
+    clear.onclick=e=>{
+      e.stopPropagation();composing=false;input.value="";update();
+      $(input.id)?.focus({preventScroll:true});
+    };
+    box.addEventListener("pointerdown",e=>{
+      if(e.target.closest("button,summary"))e.preventDefault();
+    });
+    input.oncompositionstart=()=>{composing=true;};
+    input.oncompositionend=()=>{composing=false;if(input.isConnected)update();};
+    input.oninput=update;
+    input.onfocus=()=>{if(input.value && box.hidden)update();};
+    input.onblur=e=>{
+      // 点击相邻操作时先让点击完成，提前收起候选会使下方按钮在按下与松开之间移位。
+      if(!box.contains(e.relatedTarget) && !e.relatedTarget?.closest("button,a,summary"))hide();
+    };
+    input.onkeydown=e=>{
+      if(composing||e.isComposing||e.keyCode===229){e.stopPropagation();return;}
+      if(e.key==="Escape"){e.preventDefault();hide();return;}
+      if(!["ArrowDown","ArrowUp","Enter"].includes(e.key))return;
+      if(e.key==="Enter"){
+        if(active){
+          e.preventDefault();e.stopPropagation();
+          if(active.tagName==="SUMMARY"){
+            active.parentElement.open=true;active.scrollIntoView({block:"nearest"});
+          }else active.click();
+        }
+        return;
+      }
+      e.preventDefault();
+      if(box.hidden)update();
+      const options=Array.from(box.querySelectorAll("button:not(:disabled),summary"));
+      if(!options.length)return;
+      const i=options.indexOf(active),n=options.length;
+      reset();
+      active=options[e.key==="ArrowDown"?(i+1)%n:(i<=0?n:i)-1];
+      active.id ||= input.id+"Opt"+options.indexOf(active);
+      input.setAttribute("aria-activedescendant",active.id);
+      active.classList.add("find-active");
+      active.scrollIntoView({block:"nearest"});
+    };
+    reset();
+    return update;
+  }
+
   function findHolding() {
     const funds = held().filter(h => h.kind !== "cash");
     openSheet('<div class="sheet-head"><h3>查找持仓</h3><button class="icon-btn" id="shClose" aria-label="关闭">'+inkIcon("close")+'</button></div>'+
-      '<div class="field"><input id="inkQuery" type="search" placeholder="资产名称或代码" autocomplete="off"></div><div id="inkFound"></div>');
+      '<div class="field"><input id="inkQuery" type="search" aria-label="搜索持仓" placeholder="资产名称或代码" autocomplete="off"></div><div id="inkFound"></div>');
     $("shClose").onclick = closeSheet;
     const q = $("inkQuery");
-    q.oninput = () => {
+    bindLocalSearch(q,$("inkFound"),()=>{
       const key = q.value.trim().toLowerCase();
+      if (!key) { $("inkFound").replaceChildren(); return; }
       const list = funds.filter(h => (h.name+" "+h.code).toLowerCase().includes(key));
       $("inkFound").innerHTML = list.map((h,i) => settingRow("inkFound"+i,esc(h.name || h.code),esc(h.code))).join("") ||
         '<div class="empty">没有匹配的持仓</div>';
       list.forEach((h,i) => $("inkFound"+i).onclick = () => { closeSheet(); S.detailCode=h.code; render(); });
-    };
-    q.oninput(); q.focus();
+    });
+    q.focus();
   }
 
   function inkFundLabel(h) {
@@ -9409,7 +9566,12 @@
      不会因为别的基金先出了净值，就把这一整列挂成「待更新」。
      返回 (code) => 金额 | null，另有 dateOf(code) 给出那笔属于哪一天。 */
   function lastDayPnl() {
-    const t = today();
+    const t = today(), rows = S.cal || [], uid = S.user?.id || S.user?.uid || S.uid;
+    // 日历装载和重算都会替换数组。仅缓存不可变的文本明细，同时核对原地修改、换号和跨日。
+    const cache = lastDayPnl.cache;
+    if (cache && cache.uid === uid && cache.day === t && cache.cal === rows &&
+        cache.keys.length === rows.length && rows.every((r,i) =>
+          r.d === cache.keys[i].d && r.detail === cache.keys[i].detail)) return cache.lookup;
     const byCode = {};
     const prevByCode = {};      // 每个代码「第二新」的那天，列表里做退路用
     (S.cal || []).forEach((r) => {
@@ -9444,10 +9606,12 @@
     };
     /* 上一笔（第二新的那天）：今天没动的那几只，列表里退回它的昨日收益 */
     fn.prevOf = (code) => prevByCode[String(code)] || null;
+    lastDayPnl.cache = rows.every(r=>typeof r.detail === "string")
+      ? {uid,day:t,cal:rows,keys:rows.map(r=>({d:r.d,detail:r.detail})),lookup:fn} : null;
     return fn;
   }
 
-  function renderHoldings() {
+  function renderHoldings(signals) {
 
     // 灵活储蓄不是基金，不参与排序，也不出现在这张条形图里（它挪到「我的」页顶部显示）
     const funds = held().filter((h) => h.kind !== "cash");
@@ -9625,7 +9789,7 @@
          这里把提醒信号算一次，按代码索引，避免每渲染一只就重算一遍全表 */
       const sigMap = {};
       try {
-        inboxSignals().rows.forEach((r) => { sigMap[String(r.h.code)] = r; });
+        (signals || inboxSignals()).rows.forEach((r) => { sigMap[String(r.h.code)] = r; });
       } catch (e) {}
       /* 申购状态压成可比较的形式：限大额带额度，暂停 / 开放只有类型 */
       const stateOf = (n) => {
@@ -9979,11 +10143,11 @@
       openServiceChat(true);
     };
     const field=$("manualSearch"),results=$("manualResults");
-    field.oninput=()=>{
+    bindLocalSearch(field,results,()=>{
       const term=serviceNormalize(field.value);
       $("manualChapters").hidden=!!term;
       results.hidden=!term;
-      if(!term)return;
+      if(!term){results.replaceChildren();return;}
       const hits=SERVICE_GUIDE.filter(x=>serviceSearch(x,term));
       const lines=new Set(hits.map(x=>x.tip));
       const extra=Array.from($("manualChapters").querySelectorAll(".hli")).map(x=>x.textContent)
@@ -9991,7 +10155,7 @@
       results.innerHTML=hits.map(x=>section(esc(x.title),[esc(x.tip)],true)).join("")+
         (extra.length?section("相关说明",extra.map(t=>esc(t)),true):"")+
         ((!hits.length&&!extra.length)?'<div class="help-foot">没有匹配的说明，可换个关键词或点「问客服」。</div>':"");
-    };
+    });
   }
 
   /* 清仓分析（独立页）：已实现收益排行，默认降序，可切升序 */
@@ -11354,16 +11518,6 @@
   function bindFundReport(){
     $("fundReport").onclick=()=>openFundReport(String(S.reviewKey||"").slice(0,4));
   }
-  /* 收益分析页 */
-  function renderCumPage() {
-    loadEcharts();
-    const rv = reviewParts();
-    $("view").innerHTML = rv.tabs + reportLauncher() + '<div id="rvWrap">' + rv.html + "</div>";
-    bindFundReport();
-    rv.mount();
-    rv.bind();
-  }
-
   /* 组合使用同一本日账。日末的存取、现金分红与交易净收付从下一天起计入本金。
      仅有资金流的日期也保留资产点，不凭空补收益。遇到异常只展示能核对的时间段。 */
   function assetSeries(book=weekBook()) {
@@ -12020,7 +12174,10 @@
 
       "";
 
-    if (S.pnlView === "bar") setTimeout(() => drawPnlBar(book || (S.pnlBy==="rate"?weekBook():null)), 30);
+    if (S.pnlView === "bar") {
+      const target = $("pnlBar");
+      setTimeout(() => { if (target?.isConnected && target === $("pnlBar")) drawPnlBar(book); }, 30);
+    }
 
     const grid = $("calGrid");
     if (grid) grid.querySelectorAll("[data-d]").forEach((c) => {
@@ -12655,52 +12812,49 @@
     bindTabDrag();
   }
 
-  /* 按住任意一行上下拖，松手落位 */
-  /* 通用拖动排序：容器里的 .ord-row 拖完把新顺序（data-k 数组）交给 onOrder。
-     导航栏顺序、指数分类的大类/子类排序都用这一套，手感一致。 */
-  function bindDragSort(wrap, onOrder) {
+  // 工具栏及分类按整行拖动，自选只按手柄拖动。顺序分别用 data-k 和原行号交给原保存回调。
+  function bindDragSort(wrap, onOrder, watch=false) {
     if (!wrap) return;
-    const owner = accountKey();
-    const rows = Array.prototype.slice.call(wrap.querySelectorAll(".ord-row"));
-    rows.forEach((row) => {
-      row.addEventListener("pointerdown", (e) => {
-        if (e.target && e.target.closest && e.target.closest("button")) return;
-        const idx0 = rows.indexOf(row);
-        const h = row.offsetHeight || 46;
-        const y0 = e.clientY;
-        let target = idx0;
+    const owner=accountKey(), rows=Array.from(wrap.querySelectorAll(watch?".wt-row":".ord-row"));
+    let active=false;
+    rows.forEach((row,idx)=>{
+      const grip=watch?row.querySelector(".wt-grip"):row;
+      if(!grip)return;
+      grip.addEventListener("pointerdown",e=>{
+        if (watch) e.preventDefault();
+        else if (e.target.closest("button")) return;
+        if (active || e.button>0 || (watch && watchSaving())) return;
+        active=true;
+        const height=row.offsetHeight || (watch?66:46), from=e.clientY;
+        let target=idx;
         row.classList.add("dragging");
-        try { row.setPointerCapture(e.pointerId); } catch (err) {}
-
-        const move = (ev) => {
-          const dy = ev.clientY - y0;
-          row.style.transform = "translateY(" + dy + "px)";
-          target = Math.max(0, Math.min(rows.length - 1, idx0 + Math.round(dy / h)));
-          rows.forEach((r, i) => {
-            if (r === row) return;
-            let ty = 0;
-            if (idx0 < target && i > idx0 && i <= target) ty = -h;
-            else if (idx0 > target && i >= target && i < idx0) ty = h;
-            r.style.transform = ty ? "translateY(" + ty + "px)" : "";
+        try {grip.setPointerCapture(e.pointerId);} catch (err) {}
+        const move=ev=>{
+          if(ev.pointerId!==e.pointerId)return;
+          const dy=ev.clientY-from;
+          row.style.transform="translateY("+dy+"px)";
+          target=Math.max(0,Math.min(rows.length-1,idx+Math.round(dy/height)));
+          rows.forEach((r,i)=>{
+            if(r===row)return;
+            const shift=i>idx && i<=target ? -height : i>=target && i<idx ? height : 0;
+            r.style.transform=shift?"translateY("+shift+"px)":"";
           });
         };
-        const up = async (ev) => {
-          if (ev.pointerId !== e.pointerId) return;
-          row.removeEventListener("pointermove", move);
-          row.removeEventListener("pointerup", up);
-          row.removeEventListener("pointercancel", up);
+        const stop=["pointerup","pointercancel","lostpointercapture"];
+        const up=async ev=>{
+          if(ev.pointerId!==e.pointerId)return;
+          active=false;
+          grip.removeEventListener("pointermove",move);
+          stop.forEach(k=>grip.removeEventListener(k,up));
           row.classList.remove("dragging");
-          row.style.transform = "";
-          rows.forEach((r) => { r.style.transform = ""; });
-          if (ev.type !== "pointerup" || target === idx0 || !wrap.isConnected || owner !== accountKey()) return;
-          const order = rows.map((r) => r.dataset.k);
-          const moved = order.splice(idx0, 1)[0];
-          order.splice(target, 0, moved);
+          rows.forEach(r=>{r.style.transform="";});
+          if(ev.type!=="pointerup" || target===idx || !wrap.isConnected || owner!==accountKey())return;
+          const order=rows.map((r,i)=>watch?i:r.dataset.k);
+          order.splice(target,0,order.splice(idx,1)[0]);
           await onOrder(order);
         };
-        row.addEventListener("pointermove", move);
-        row.addEventListener("pointerup", up);
-        row.addEventListener("pointercancel", up);
+        grip.addEventListener("pointermove",move);
+        stop.forEach(k=>grip.addEventListener(k,up));
       });
     });
   }
@@ -13089,14 +13243,17 @@
     return v == null || Math.abs(v) < .005 ? "var(--text3)" : v > 0 ? "var(--up)" : "var(--down)";
   }
   function inkMetric(label, value, text, id, rate) {
-    const sub = Number.isFinite(rate) ? `<small style="color:${inkColor(rate)}">${inkPercent(rate,true)}</small>` : "";
-    return `<${id ? 'button type="button" id="'+id+'"' : 'div'} class="ink-metric"><span>${label}</span><b style="color:${value === undefined ? 'inherit' : inkColor(value)}">${text}</b>${sub}</${id ? 'button' : 'div'}>`;
+    const amount = `<b style="color:${value === undefined ? 'inherit' : inkColor(value)}">${text}</b>`;
+    const line = Number.isFinite(rate)
+      ? `<span class="ink-gain">${amount}<small style="color:${inkColor(rate)}">(${inkPercent(rate,true)})</small></span>`
+      : amount;
+    return `<${id ? 'button type="button" id="'+id+'"' : 'div'} class="ink-metric"><span>${label}</span>${line}</${id ? 'button' : 'div'}>`;
   }
   // 居中或右对齐的数字可能从左边溢出，scrollWidth 不计这部分。用文字的实际宽度计算可用字号。
   function fitInkAmounts() {
     const view = $("view");
     if (!view || !["holdings","me","week","detail","closed","pnl","config","quote","sharecheck","msgdetail"].includes(view.dataset.ink)) return;
-    const digits = ".ink-columns>span:not(:first-child):not(.ink-return),.ink-return>*,.ink-metric>b,.ink-metric>small,.ink-legend b,.ink-positions .bv1,.ink-positions .bar-day,.ink-positions .bp-cur,.ink-positions .bp-tgt,.cfg2-v>b,.cfg2-v>span,.cfg2-mv>b,.cfg2-mv>span,.cfg2-da>i,.cfg2-pp,.qf-v b,.qf-r b,.fdl-row>span";
+    const digits = ".ink-columns>span:not(:first-child):not(.ink-return),.ink-return>*,.ink-metric>b,.ink-gain,.ink-legend b,.ink-positions .bv1,.ink-positions .bar-day,.ink-positions .bp-cur,.ink-positions .bp-tgt,.cfg2-v>b,.cfg2-v>span,.cfg2-mv>b,.cfg2-mv>span,.cfg2-da>i,.cfg2-pp,.qf-v b,.qf-r b,.fdl-row>span";
     const cells = Array.from(view.querySelectorAll(digits+",.ink-big,.week7 .wd .v,.fd-metrics b,.fd-kv2 .v,.sum3 .v"));
     cells.forEach(el => {
       el.style.fontSize = "";
@@ -13131,7 +13288,7 @@
     render();
   }
 
-  // 标签、旧称和检索词集中定义。搜索只定位分组，不直接触发退出、恢复或注销。
+  // 标签、旧称和检索词集中定义。搜索下方保留原分组，检索不会触发退出、恢复或注销。
   const SETTINGS_GROUPS = {
     account: ["账号与安全","lock","登录状态、自动登录、登录密码、注销账号","修改密码 清空全部数据 账号管理"],
     manage: ["持仓管理","wallet","指数分类、目标比例、持仓档案","调整分类 大类 子类 编辑分类 分类排序 修改比例 目标占比 编辑持仓 持仓信息 观望 已清仓 清理空白档案"],
@@ -13148,6 +13305,22 @@
     S.detailCode = null;
     render();
   }
+  // 设置检索复用客服目录的名称与关键词，只列可安全打开的页面和面板。
+  function settingMatches(box,key) {
+    const ids=["check","sharecheck","trash","changes","center","backup","catmenu","ratio",
+      "holdArchive","targets","addcfg","tabs","help"];
+    const hits=key ? ids.map(serviceById).filter(item=>item.keys.some(k=>k.includes(key))) : [];
+    box.hidden=!hits.length;
+    box.innerHTML=hits.map(item=>settingRow("find-"+item.id,item.id==="ratio"?"目标比例":item.title)).join("");
+    hits.forEach(item=>{
+      $("find-"+item.id).onclick=()=>{
+        if(item.id==="ratio")return openTargetsEditPage(activeTierKey(),true);
+        if(item.id==="catmenu")S.catFrom="settings";
+        return item.open();
+      };
+    });
+    return hits.length;
+  }
   function settingsHome() {
     const entries = Object.keys(SETTINGS_GROUPS).map((k) => {
       const [name, icon, label, words] = SETTINGS_GROUPS[k];
@@ -13158,8 +13331,8 @@
         <span class="ink-sym">${inkIcon(icon)}</span><span><b>${name}</b><small>${info}</small></span>${inkIcon("next")}</button>`;
     });
     const block = (a,b) => '<div class="ink-panel">'+entries.slice(a,b).join("")+'</div>';
-    $("view").innerHTML = `<div class="ink-search-area"><label class="ink-search">${inkIcon("search")}<input type="search" id="setFind" autocomplete="off" placeholder="搜索设置，如「止盈线」" aria-label="搜索设置"></label></div>
-      <div class="ink-settings">${block(0,1)+block(1,5)+block(5)}
+    $("view").innerHTML = `<div class="ink-search-area"><div class="ink-search">${inkIcon("search")}<input type="search" id="setFind" autocomplete="off" placeholder="搜索设置，如「止盈线」" aria-label="搜索设置"></div></div>
+      <div class="ink-settings"><div class="ink-panel" id="setMatches" hidden></div>${block(0,1)+block(1,5)+block(5)}
       <div class="empty" id="setNone" hidden>没有匹配的设置，试试「对账」</div>
       <button class="ink-exit" id="setOut">退出登录</button>
       <button class="ink-purge" id="setPurgeBtn">${inkIcon("warn")}注销账号 · 清空全部数据</button></div>`;
@@ -13168,20 +13341,19 @@
     const buttons = $("view").querySelectorAll("[data-group]");
     buttons.forEach((el) => el.onclick = () => openSettings(el.dataset.group));
     const clean = (s) => s.toLowerCase().replace(/[\s、/·]/g, "");
-    input.oninput = () => {
+    bindLocalSearch(input,$("setMatches"),()=>{
       S.settingsQuery = input.value;
       const key = clean(input.value);
-      let count = 0;
+      let count = settingMatches($("setMatches"),key);
       buttons.forEach((b) => {
         b.hidden = !clean(b.dataset.keywords).includes(key);
         if (!b.hidden) count++;
       });
-      $("view").querySelectorAll(".ink-panel").forEach((el) => el.hidden = !el.querySelector("[data-group]:not([hidden])"));
+      $("view").querySelectorAll(".ink-panel:not(#setMatches)").forEach((el) => el.hidden = !el.querySelector("[data-group]:not([hidden])"));
       $("setOut").hidden = !"退出登录".includes(key);
       $("setPurgeBtn").hidden = !!key;
       $("setNone").hidden = !!count || !$("setOut").hidden;
-    };
-    input.oninput();
+    })();
     $("setPurgeBtn").onclick = openPurge;
     $("setOut").onclick = doSignOut;
   }
@@ -13238,6 +13410,7 @@
       case "manage":
         html = panel(row("setCat", "指数分类", "", "添加分类、调整顺序与归属") +
           row("setRatio", "目标比例", tierOf(activeTierKey()).label, "修改各阶段的资产配置比例") +
+          row("setShare","份额核对","","对比平台持有份额") +
           row("setArchive", "持仓档案", archivedHoldings().length + " 只", "查看观望与已清仓记录，清理空白档案"));
         break;
       case "alerts": {
@@ -13444,8 +13617,7 @@
     return { sg: sg, rows: rows };
   }
 
-  function inboxCount() {
-    const s = inboxSignals();
+  function inboxCount(s = inboxSignals()) {
     // 已处理 / 已忽略、且回撤没更深的，不再计入角标
     const hack = hitAckMap();
     const hitN = s.rows.filter((x) => x.state === "hit" && !hitHidden(x, hack[x.h.code])).length;
@@ -13456,10 +13628,10 @@
     return divN + hitN + stopN + (rebalanceDue() ? 1 : 0) + ntc;
   }
 
-  function updateInboxDot() {
+  function updateInboxDot(signals) {
     const el = $("tabDot");
     if (!el) return;
-    const n = inboxCount();
+    const n = inboxCount(signals);
     el.hidden = !n;
     el.textContent = n > 99 ? "99+" : String(n);
     setAppBadgeN(n);
@@ -13937,7 +14109,7 @@
                    at: today() });
       added++;
     });
-    if (added) { try { render(); } catch (e) {} }
+    if (added) { try { render("sync"); } catch (e) {} }
   }
 
   async function autoRecordDivs() {
@@ -14080,11 +14252,11 @@
         flash("有 " + divWaitBuf.length + " 笔分红没自动入账（" + names + more +
               "），原因：" + (divWaitBuf[0].reason || "数据不全") + "，请到「信息 → 分红」确认", 6000);
       } catch (e) {}
-      try { render(); } catch (e) {}
+      try { render("sync"); } catch (e) {}
     }
     if (n) {
       try { flash("已自动录入 " + n + " 笔分红", 3500); } catch (e) {}
-      try { render(); } catch (e) {}
+      try { render("sync"); } catch (e) {}
     }
   }
 
@@ -14642,6 +14814,14 @@
         : '<div class="empty" style="padding:14px 0">还没有别的记录</div>') +
       "</div>";
     let tag = "", name = "", code2 = "", big = "", bigCol = "var(--text)", sub = "";
+    const dividendTable = (code,pay,amount) => {
+      const hist = divHistoryOf(code);
+      const hi = hist.findIndex(r=>String(r.pay).slice(0,10)===pay && Math.abs((Number(r.amt)||0)-amount)<0.02);
+      return table(["日期","金额","份额","状态"], hist.map(r=>[
+        String(r.ex || r.pay || "").slice(0,10), money(r.amt), Number(r.sh)>0 ? n2(r.sh) : "—",
+        r.st==="待确认" ? '<span style="color:var(--blue)">待确认</span>' : "已入账"
+      ]),hi);
+    };
     let tableHtml = "", tableTitle = "变化记录";
     const rows = [];
     let acts = "", cur = null;
@@ -14658,17 +14838,7 @@
       tag = "分红 · 待确认"; name = ev.name || ev.code; code2 = ev.code;
       big = money(amt) + " 元"; bigCol = "var(--up)";
       sub = "到账 " + pay + (per ? " · 每份 " + n4(per) + " 元" : "") + " · " + n2(ev.shares) + " 份";
-      const hist = divHistoryOf(ev.code);
-      const hi = hist.findIndex((r) => String(r.pay).slice(0, 10) === pay &&
-        Math.abs((Number(r.amt) || 0) - amt) < 0.02);
-      tableHtml = table(["日期", "金额", "份额", "状态"],
-        hist.map((r) => [
-          /* 有除息日就用除息日，没有就用到账日 —— 这一列不留「—」，年份要带上 */
-          String(r.ex || r.pay || "").slice(0, 10),
-          money(r.amt),
-          Number(r.sh) > 0 ? n2(r.sh) : "—",
-          r.st === "待确认" ? '<span style="color:var(--blue)">待确认</span>' : "已入账"
-        ]), hi);
+      tableHtml = dividendTable(ev.code,pay,amt);
       rows.push(kv("分红金额", money(amt)));
       rows.push(kv("每份派", n4(per)));
       rows.push(kv("持有份额", n2(ev.shares)));
@@ -14686,17 +14856,7 @@
       tag = "分红 · 已自动录入"; name = x.name || x.code; code2 = x.code;
       big = n2(x.shares) + " 份"; bigCol = "var(--up)";
       sub = "到账 " + String(x.date || "").slice(0, 10) + " · " + money(x.amount) + " 元";
-      const hist = divHistoryOf(x.code);
-      const hi = hist.findIndex((r) => String(r.pay).slice(0, 10) === String(x.date || "").slice(0, 10) &&
-        Math.abs((Number(r.amt) || 0) - (Number(x.amount) || 0)) < 0.02);
-      tableHtml = table(["日期", "金额", "份额", "状态"],
-        hist.map((r) => [
-          /* 有除息日就用除息日，没有就用到账日 —— 这一列不留「—」，年份要带上 */
-          String(r.ex || r.pay || "").slice(0, 10),
-          money(r.amt),
-          Number(r.sh) > 0 ? n2(r.sh) : "—",
-          r.st === "待确认" ? '<span style="color:var(--blue)">待确认</span>' : "已入账"
-        ]), hi);
+      tableHtml = dividendTable(x.code,String(x.date || "").slice(0,10),Number(x.amount)||0);
       rows.push(kv("分红金额", money(x.amount)));
       rows.push(kv("新增份额", n2(x.shares)));
       rows.push(kv("入账时间", String(x.at || x.date || "").slice(0, 10)));
@@ -14983,8 +15143,7 @@
       '<div class="ib-past">'+rows+'</div></details>';
   }
 
-  function renderInbox() {
-    const sig = inboxSignals();
+  function renderInbox(sig = inboxSignals()) {
     /* 到账日还没到的先不打扰 —— 除息日净值已经跳了，但份额 / 现金还没到手 */
     const divs = (S.divEvents || []).slice()
       .filter((x) => divPayDate(x) <= today())
@@ -17338,8 +17497,7 @@
     const benchBlock = '<div class="sec-title">对标复盘 <span>与沪深300对比</span></div>' +
       '<div class="card" style="padding:6px 16px 10px">' + benchBody + "</div>";
 
-    Object.keys(S.rvCharts || {}).forEach((k) => { try { S.rvCharts[k].dispose(); } catch (e) {} });
-    S.rvCharts = {};
+    disposeReviewCharts();
 
     /* ---------- 图表初始化 ---------- */
     const mountRvCharts = () => {
@@ -17589,10 +17747,14 @@
     };
   }
 
-  /* 独立的「收益复盘」页：内容仍是 reviewParts() 那一套，只是独占一屏 */
-  function renderReview() {
+  function disposeReviewCharts() {
+    for (const chart of Object.values(S.rvCharts || {})) if (!chart.isDisposed()) chart.dispose();
+    S.rvCharts = {};
+  }
+  // 收益分析页保留空的月份容器，独立复盘页在无数据时不占位。
+  function renderReview(keepEmpty = false) {
     const p = reviewParts();
-    $("view").innerHTML = p.tabs + reportLauncher() + (p.html ? '<div id="rvWrap">' + p.html + "</div>" : "");
+    $("view").innerHTML = p.tabs + reportLauncher() + (keepEmpty || p.html ? '<div id="rvWrap">' + p.html + "</div>" : "");
     bindFundReport();
     p.mount();
     p.bind();
@@ -20297,6 +20459,7 @@
     if (!t) return;
     if(openingInfo(t)){showOpeningTx(t);return;}
     if(secMeta(t)){showSecTx(t);return;}
+    S.txPosition = txListPosition(String(t.id));
     S.txEditId = t.id;
     S.txEditFrom = S.page || null;    // 记住从哪进来（tx / fundtx）
     S.page = "txedit";
@@ -20464,7 +20627,7 @@
              补录更早的流水不会回头改历史那几天的收益，明细里就会和支付宝对不上 */
           try { await syncPnl(true); } catch (e) {}
           await snapToday();
-          render();
+          render("sync");
         } catch (e2) {
           flash("已保存，但重算没跑完，去「设置 → 账本与备份 → 流水对账」点一次重算");
         }
@@ -20493,7 +20656,7 @@
           /* 删掉一笔 = 历史那几天的份额变了，必须 force 重算整本账 */
           try { await syncPnl(true); } catch (e) {}
           await snapToday();
-          render();
+          render("sync");
         } catch (e2) {
           flash("已删除，但重算没跑完，去「设置 → 账本与备份 → 流水对账」点一次重算");
         }
@@ -20551,10 +20714,21 @@
   }
 
   /* 卡片可点：点开就是上面的备注编辑 */
-  function txCardsPage(rows, start=0) {
-    const focus=start===0&&S.txHi&&S.txHi.length?rows.findIndex(t=>String(t.id)===String(S.txHi[0])):-1;
-    const pos=focus>=60?Math.floor(focus/60)*60:start;
-    const end=pos+60;
+  // 只在编辑往返和原页同步时恢复本次已展开的范围。切换筛选仍从第一页开始。
+  function txListPosition(id) {
+    const cards=$("view").querySelectorAll(".txcard[data-txid]");
+    if (!cards.length) return null;
+    const anchor=id && Array.from(cards).find(el=>el.dataset.txid===id);
+    return {owner:accountKey(),page:S.page,fund:S.fundTxCode,top:window.scrollY,
+      id,offset:anchor?.getBoundingClientRect().top,start:Number($("txEarlier")?.dataset.start)||0,count:cards.length};
+  }
+  function txCardsPage(rows, start=0, resume) {
+    const id=resume?.id || (!resume && !start && S.txHi?.[0]);
+    const focus=id ? rows.findIndex(t=>String(t.id)===String(id)) : -1;
+    const count=Math.max(60,resume?.count||0);
+    let pos=resume ? Math.min(resume.start,Math.max(0,rows.length-count)) : start;
+    if(focus>=0 && (focus<pos || focus>=pos+count))pos=Math.floor(focus/60)*60;
+    const end=pos+count;
     return (pos>start?'<button class="btn btn-ghost btn-block" id="txEarlier" data-start="'+pos+'">查看前面 '+pos+' 笔</button>':"")+
       rows.slice(pos,end).map(txCardHtml).join("") + (rows.length>end ?
       '<button type="button" class="btn btn-ghost" style="width:100%" id="txMore" data-next="'+end+'">继续查看 · 还剩 '+(rows.length-end)+' 笔</button>' : "");
@@ -20572,19 +20746,11 @@
       next.outerHTML=txCardsPage(rows,Number(next.dataset.next));
       bindTxCards(rows);
     };
-    const box = $("view");
-    if (!box) return;
-    Array.prototype.forEach.call(box.querySelectorAll(".txcard[data-txid]"), (el) => {
-      el.onclick = () => {
-        const id = el.dataset.txid;
-        const t = (S.txs || []).find((x) => String(x.id) === String(id));
-        if (t) editTx(t);
-      };
-    });
+
   }
 
   /* 单只基金的全部交易记录（格式与「交易流水」页完全一致） */
-  function renderFundTxPage() {
+  function renderFundTxPage(position) {
     const code = S.fundTxCode || "";
     const h = S.holdings.find((x) => String(x.code) === String(code)) || { code: code, name: code };
     const rows = (S.txs || [])
@@ -20616,7 +20782,7 @@
       '<div class="ts-a">共' + n2(divSh) + "份额</div></div>" +
       "</div></div>" +
       '<div class="sec-title">' + esc(h.name) + " · " + esc(code) + "</div>" +
-      (txCardsPage(rows) || '<div class="empty">这只基金还没有交易记录</div>') +
+      (txCardsPage(rows,0,position) || '<div class="empty">这只基金还没有交易记录</div>') +
       "";
     bindTxCards(rows);
 
@@ -21327,7 +21493,7 @@
   }
   function txTools(f) {
     const tip=txFilterText(f);
-    return '<div class="ledger-tools"><button id="txDates">交易日历</button><button id="txAdvanced" class="'+(tip?"selected":"")+'">高级筛选</button><button id="txPlans">定投计划</button></div>'+
+    return '<div class="ledger-tools"><button id="txDates">交易日历</button><button id="txAdvanced" class="'+(tip?"selected":"")+'">高级筛选</button><button id="txPlans">定投计划</button><button id="txTools" aria-haspopup="dialog">更多</button></div>'+
       (tip?'<div class="ledger-filter"><span>列表筛选　'+esc(tip)+'</span><button id="txReset">清除</button></div>':"");
   }
   function txOptions(pairs,current) {
@@ -21557,17 +21723,23 @@
     });
   }
 
-  async function renderTxPage() {
+  async function renderTxPage(position) {
     $("view").innerHTML = '<div class="loading">加载中…</div>';
     /* 优先用启动时已经加载好的账本（S.txs）。
        这一页以前会自己再查一次库，一旦那次查询赶上网络抖动/会话刚建立拿回空数组，
        就会单独显示「共 0 条」，而别的页面明明有数据 —— 两边必须是同一份账。 */
-    let rows = (S.txs || []).slice();
+    const owner = accountKey(), page = S.page, initial = S.txs;
+    const current = el => el?.isConnected && el.parentNode === $("view") && S.page === page && accountKey() === owner;
+    let rows = (initial || []).slice();
     if (!rows.length) {
+      const loading = $("view").firstElementChild;
       try {
         rows = await fetchLedger();
-        S.txs = rows;
+        if (!current(loading)) return;
+        if (S.txs !== initial) rows = (S.txs || []).slice();
+        else S.txs = rows;
       } catch (e) {
+        if (!current(loading)) return;
         $("view").innerHTML = '<div class="empty">加载失败：' + esc(e.message) + "</div>";
         return;
       }
@@ -21607,7 +21779,7 @@
     const cashInN = byFund.filter((t) => t.trade_type === "买入" && isCashRow(t)).length;
     const cashOutN = byFund.filter((t) => t.trade_type === "卖出" && isCashRow(t)).length;
 
-    const cards = txCardsPage(list);
+    const cards = txCardsPage(list,0,position);
     const emptyHtml = rows.length
       ? (terms0.length
         ? '<div class="empty">没有匹配的记录<br><span style="color:var(--text3);font-size:11.5px">可搜名称 / 代码 / 备注；日期试试 10-15、1015</span></div>'
@@ -21676,7 +21848,7 @@
       'stroke-width="1.7" stroke-linecap="round"><circle cx="6.2" cy="6.2" r="4.4"/><path d="M9.5 9.5L12 12"/></svg></span>' +
       '<input id="txQ" class="txq" type="search" enterkeyhint="search" autocomplete="off" ' +
       'placeholder="' + (ff === "cash" ? "搜索银行、平台或备注" : "搜索") + '" value="' + esc(q0) + '">' +
-      '<button class="txqclr' + (q0 ? " on" : "") + '" id="txQClear" type="button" aria-label="清空">✕</button>' +
+      '<button class="txqclr' + (q0 ? " on" : "") + '" id="txQClear" type="button" aria-label="清空搜索">×</button>' +
       "</div>" +
       "</div>" +
       '<div id="txList">' + (cards || emptyHtml) + "</div>" +
@@ -21688,6 +21860,13 @@
     $("txAdvanced").onclick=()=>filterSheet(adv,byFund);
     $("txDates").onclick=()=>txCalendar((adv.start||today()).slice(0,7),adv.start);
     $("txPlans").onclick=openSip;
+    $("txTools").onclick=()=>{
+      dataSheet("流水工具",settingRow("txCheck","流水对账")+settingRow("txTrash","交易回收站")+
+        settingRow("txExport","导出全部交易流水","CSV"));
+      $("txCheck").onclick=()=>{closeSheet();openLedgerCheck();};
+      $("txTrash").onclick=()=>historySheet(true);
+      $("txExport").onclick=()=>{closeSheet();exportTxCsv().catch(e=>flash(e.message));};
+    };
     if($("txReset"))$("txReset").onclick=()=>applyAdvanced(emptyTxFilter(),false);
 
     /* 高亮只做「找到了」的提示，几秒后自己灭掉，不用点 */
@@ -21703,8 +21882,11 @@
     if ($("txRetry")) $("txRetry").onclick = async () => {
       S.txs = [];
       $("view").innerHTML = '<div class="loading">重新读取…</div>';
-      try { await loadAll(); } catch (e) {}
-      render();
+      const loading = $("view").firstElementChild;
+      try { await loadAll(); } catch (e) {
+        if (current(loading)) flash("重新读取失败，请稍后重试");
+      }
+      if (current(loading)) render();
     };
     /* 灵活储蓄：存入 / 转出 → AI 记账页，方向和「灵活储蓄」都已锁好，只填金额 */
     if ($("cashIn")) $("cashIn").onclick = () => openAiTrade("灵活储蓄",
@@ -21759,14 +21941,15 @@
     };
     if ($("txQ")) {
       let tmr = null;
-      $("txQ").oninput = () => {
+      const field=$("txQ");
+      field.oninput = () => {
         const clr = $("txQClear");
         if (clr) clr.classList.toggle("on", !!$("txQ").value);
         clearTimeout(tmr);
-        tmr = setTimeout(paintList, 120);
+        tmr = setTimeout(()=>{ if (field===$("txQ") && current($("txList"))) paintList(); },120);
       };
       $("txQ").onkeydown = (e) => {
-        if (e.key === "Enter") { e.preventDefault(); $("txQ").blur(); }
+        if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("txQ").blur(); }
       };
     }
     if ($("txQClear")) $("txQClear").onclick = () => {
@@ -21787,7 +21970,7 @@
     window.scrollTo({ top: 0 });
   }
 
-  /* ---------- 耳机客服与单轮问答共用的账本底稿 ---------- */
+  /* ---------- 耳机客服的账本底稿 ---------- */
   /* 模型看不到数据库，只能看这段文字。以前只喂了「收益率 + 市值」，
      所以问「昨天黄金赚了多少」它只能答没有数据。现在把能用的都摊开：
      组合、每只基金（份额/成本/近两日收益/回撤/净值日）、分类占比、最近交易、提醒线。
@@ -22106,8 +22289,8 @@
       "自选 → 点一个标的，可看分时、五日和日周月 K 线。点最新价右侧的「已自选」可取消自选，持仓和交易记录不变。右上角菜单可编辑自选。报价异常时自动重试，恒生科技可用腾讯备用报价，红利低波和黄金9999可用东财备用分时。备用可能延迟，标注行情时间。缓存显示最后有效价，标注行情时间或上次获取时间，最多保留 7 天。没有可靠报价时显示横线。",()=>serviceTab("watch")],
     ["addWatch","添加自选","加自选 加入自选 新增自选 添加指数 添加到自选 自选添加 搜索行情",
       "自选页点右上角放大镜，输入名称、代码或拼音，直接点下方候选添加。点输入框右侧的 × 清空搜索。也可在行情页最新价右侧点「＋ 加自选」，再点「已自选」取消。",()=>openWatchAdd()],
-    ["quoteLinks","行情相关资产","成分股 成份股 关联基金 相关资产 指数成分 场内基金 场外基金 查看成分股",
-      "自选 → 点行情 → 走势图下方。「相关资产」默认显示本人持仓，点 ＋ 手动关联。可查名单的指数显示「成分股」，新加入的中证指数可按代码查公开成分表。ETF、场外基金和个股不显示成分股。成分股默认按已加载的涨跌幅从高到低排列，缺失项排最后。点表头可切换排序，也可按代码查找、点行看个股行情，返回可继续看原名单。可见行自动刷新，最新价比上次高闪红、低闪绿，数字颜色按当日涨跌幅显示。新增指数和 ETF 可按名称查找相关基金，优先显示已收录的产品。点「关联基金」可切换场内和场外，名称匹配不代表跟踪同一指数或存在联接关系。恒生科技、恒生指数和恒生中国企业指数可先看本地名单，点「更新名单」核对公开表，点「刷新报价」单独查价。名单及报价以页面显示的来源和时间为准。",()=>serviceTab("watch"),"打开自选"],
+    ["quoteLinks","行情相关资产","成分股 成份股 关联基金 相关资产 指数成分 场内基金 场外基金 查看成分股 昨日涨跌 净值日对照",
+      "自选 → 点行情 → 走势图下方。「相关资产」默认显示本人持仓，点 ＋ 手动关联。单日收益旁标出对应的净值日。相关基金净值日一致时，图表右上角自动对照同日行情，日期不同或不明时按图上前一交易日对照。美股按美东交易日显示。可查名单的指数显示「成分股」，新加入的中证指数可按代码查公开成分表。ETF、场外基金和个股不显示成分股。成分股默认按已加载的涨跌幅从高到低排列，缺失项排最后。点表头可切换排序，也可按代码查找、点行看个股行情，返回可继续看原名单。可见行自动刷新，最新价比上次高闪红、低闪绿，数字颜色按当日涨跌幅显示。新增指数和 ETF 可按名称查找相关基金，优先显示已收录的产品。点「关联基金」可切换场内和场外，名称匹配不代表跟踪同一指数或存在联接关系。恒生科技、恒生指数和恒生中国企业指数可先看本地名单，点「更新名单」核对公开表，点「刷新报价」单独查价。名单及报价以页面显示的来源和时间为准。",()=>serviceTab("watch"),"打开自选"],
     ["multi","多股同列","多图同屏 多股同屏 同屏对比 同屏看 多图对比",
       "自选 → 多股同列。在同一屏幕比较多个标的的走势，可点进单只行情。",()=>{S.mMode="minute";S.mCache={};servicePage("multi");}],
     ["kline","K 线说明","K线 阳线 阴线 固定纵轴 放大走势 收盘价颜色 K线平移 K线滑动 K线游标 十字游标 十字线",
@@ -22123,27 +22306,27 @@
     ["addcfg","加仓线","加仓提醒 加仓条件 补仓线 补仓提醒 回撤阈值",
       "设置 → 提醒与通知 → 加仓线。可逐只调整回撤条件，或关闭该只的加仓提醒。"],
     ["backup","导出备份","备份怎么导出 备份账本 数据备份 如何备份 怎么备份 备份数据 导出数据 导出全部数据 导出持仓 导出流水 导出交易 导出表格 导出excel 导出csv 备份文件",
-      "设置 → 账本与备份 → 导出备份。换机或恢复请选择「导出全部数据」，导出的持仓或流水表格仅供查看。",()=>openBackup()],
+      "设置 → 账本与备份 → 导出备份，或在交易流水 → 更多导出全部流水。换机或恢复请选择「导出全部数据」，导出的持仓或流水表格仅供查看。",()=>openBackup()],
     ["restore","从备份恢复","恢复备份 备份恢复 恢复数据 数据恢复 导入备份 换手机 换机",
       "设置 → 账本与备份 → 从备份恢复。先备份当前账本，再选择完整备份文件，核对差异后确认。仅补缺失记录。",()=>openSettings("ledger"),"打开账本与备份"],
     ["center","数据管理中心","每日备份 自动备份 本机备份 本地备份 本机快照",
       "设置 → 账本与备份 → 数据管理中心，查看本机备份、操作历史和交易回收站。",()=>dataCenter()],
     ["trash","交易回收站","回收站 误删 删除的流水 找回流水 恢复流水",
-      "设置 → 账本与备份 → 数据管理中心 → 交易回收站。先核对被删记录，再决定是否恢复。",()=>historySheet(true)],
+      "交易流水 → 更多 → 交易回收站，或从设置 → 账本与备份 → 数据管理中心进入。先核对被删记录，再决定是否恢复。",()=>historySheet(true)],
     ["changes","操作历史","修改历史 操作记录",
       "设置 → 账本与备份 → 数据管理中心 → 操作历史，查看本机记录的账本改动。",()=>historySheet(false)],
     ["check","流水对账","对账 持仓对不上 支付宝对不上",
-      "设置 → 账本与备份 → 流水对账。比较流水推算结果与现有持仓。如有差异，先核对期初、交易和分红。",()=>openLedgerCheck()],
+      "交易流水 → 更多 → 流水对账，也可从设置 → 账本与备份进入。比较流水推算结果与现有持仓。如有差异，先核对期初、交易和分红。",()=>openLedgerCheck()],
     ["sharecheck","份额核对","核对份额 份额对不上 份额不对 份额不一致 份额怎么核对",
-      "设置 → 账本与备份 → 份额核对。按平台持有份额逐只核对，再检查有差异的交易记录。",()=>{S.shareCheckInput="";servicePage("sharecheck");}],
+      "持仓 → 持仓管理 → 份额核对，也可从设置 → 账本与备份进入。按平台持有份额逐只核对，再检查有差异的交易记录。",()=>{S.shareCheckInput="";servicePage("sharecheck");}],
     ["tabs","底部导航顺序","底部导航 导航顺序 调整导航 导航排序 菜单排序",
       "设置 → 界面与导航 → 底部导航顺序，拖动或用箭头调整四个主页面的顺序。"],
     ["settings","设置","设置页 设置在哪 齿轮",
-      "我的 → 右上角齿轮。可搜索功能名或旧名称，也可按七个分组查找。",()=>openSettings("")],
+      "我的 → 右上角齿轮。可搜索功能名或旧名称，点击匹配项直达，也可按七个分组查找。",()=>openSettings("")],
     ["account","账号与安全","改密码 修改密码 登录密码 忘记密码 自动登录 注销 账户安全",
       "设置 → 账号与安全，可改登录密码和自动登录。注销会清空账号数据，请先导出完整备份。",()=>openSettings("account")],
     ["manage","持仓管理","编辑持仓 持仓信息",
-      "设置 → 持仓管理，或点持仓列表右上角的管理图标。可调整指数分类、目标比例或查看持仓档案。持仓状态跟随交易流水，记错时请修改对应流水。",()=>openSettings("manage")],
+      "设置 → 持仓管理，或点持仓列表右上角的管理图标。可核对份额、调整指数分类、目标比例或查看持仓档案。持仓状态跟随交易流水，记错时请修改对应流水。",()=>openSettings("manage")],
     ["holdArchive","持仓档案","空白档案 清理档案 清理空白档案 观望档案 观望持仓 删除持仓档案",
       "设置 → 持仓管理 → 持仓档案。可查看观望和已清仓记录。只有没有资产、流水及相关记录的空白观望档案可以清理。确认后先备份、再核对，已清仓记录会保留。"],
     ["alerts","提醒与通知","提醒通知 系统通知 消息提醒 通知权限 推送 提醒设置",
@@ -22527,7 +22710,7 @@
           closeSheet();openServiceLink(link);
         });
       };
-      $("svcFilter").oninput=paint;paint();
+      bindLocalSearch($("svcFilter"),$("svcResults"),paint)();
     };
     $("chatList").querySelectorAll(".svc-question").forEach(b=>b.onclick=()=>send(b.textContent));
     $("chatList").querySelectorAll("[data-link]").forEach(b=>b.onclick=()=>{
@@ -22536,43 +22719,6 @@
     $("chatSend").onclick=()=>send();
     input.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send();}};
     if(msgs.length)setTimeout(scrollEnd,30);
-  }
-
-  function openAsk() {
-    const brief = askBrief();
-    openSheet(
-      '<div class="sheet-head"><h3>问一句</h3><button class="icon-btn" id="shClose">✕</button></div>' +
-      '<div class="field" style="margin-bottom:10px">' +
-      '<input id="aiQ" type="text" placeholder="比如：昨天黄金赚了多少"></div>' +
-      /* 回答区先藏着，问过才出现 —— 空着挂一个灰块反而像还有话说 */
-      '<div id="aiA" style="display:none;white-space:pre-wrap;background:#F7F9FC;border-radius:10px;' +
-        'padding:9px 11px;font-size:12.5px;line-height:1.7;color:var(--text);margin-bottom:10px"></div>' +
-      '<button class="btn btn-primary btn-block" id="aiGo">提问</button>'
-    );
-    $("shClose").onclick = closeSheet;
-
-    const ask = async () => {
-      const q = $("aiQ").value.trim();
-      if (!q) { $("aiQ").focus(); return; }
-      $("aiA").style.display = "block";
-      $("aiA").textContent = "思考中…";
-      $("aiGo").disabled = true;
-      try {
-        const ans = await Cloud.ask(
-          brief + "\n【问题】" + q,
-          "你是用户的基金持仓助理。上面【】里是你唯一能用的数据：" +
-          "可以做加减乘除、算占比、比较大小、按条件筛选，算完直接给数字；" +
-          "数据里没有的（未来涨跌、别人的持仓、没记录的日期、当天净值）就直说「这项没记」，不要猜、不要编。" +
-          "不预测涨跌、不推荐具体买卖、不给目标价。中文口语，先给结论再给依据，120 字以内，不要复述我给你的数据。"
-        );
-        $("aiA").textContent = ans || "没有返回内容";
-      } catch (e) { $("aiA").textContent = "调用失败：" + e.message; }
-      $("aiGo").disabled = false;
-    };
-    $("aiGo").onclick = ask;
-    $("aiQ").onkeydown = (e) => {
-      if (e.key === "Enter") { e.preventDefault(); ask(); }
-    };
   }
 
   /* ---------- 备份：三个动作收在一个弹窗里 ---------- */
@@ -22604,15 +22750,12 @@
   }
 
   function exportCsv() {
-    const head = "代码,名称,分类,份额,成本,净值,市值,收益,收益率,状态\n";
-    const body = S.holdings.map((h) =>
-      [h.code, h.name, h.category || "", n2(h.shares), n2(h.cost), n4(h.nav), n2(val(h)), n2(pnlOf(h)), (rateOf(h) * 100).toFixed(2) + "%", h.status].join(",")
-    ).join("\n");
-    const blob = new Blob(["\ufeff" + head + body], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "持仓_" + today() + ".csv";
-    a.click();
+    const head = "代码,名称,分类,份额,成本,净值,市值,收益,收益率,状态";
+    const rows = S.holdings.map(h => [
+      "\t"+h.code, h.name, h.category, n2(h.shares), n2(h.cost), n4(h.nav),
+      n2(val(h)), n2(pnlOf(h)), (rateOf(h)*100).toFixed(2)+"%", h.status
+    ].map((v,i) => i>=3 && i<=8 ? v : exportCell(v)).join(","));
+    downloadLocal(new Blob(["\ufeff"+[head,...rows].join("\r\n")], {type:"text/csv;charset=utf-8"}), "持仓_"+today()+".csv");
     flash("已请求导出持仓，请检查下载文件");
   }
 
@@ -23531,6 +23674,13 @@
   }
 
   /* ---------- 事件绑定 ---------- */
+  // 所有分页复用一个监听器，响应时从当前账号的账本按 id 定位。
+  $("view").addEventListener("click", e => {
+    const card = e.target.closest(".txcard[data-txid]");
+    if (!card || !["tx","fundtx"].includes(S.page)) return;
+    const t = (S.txs || []).find(x => String(x.id) === card.dataset.txid);
+    if (t) editTx(t);
+  });
   document.querySelectorAll(".tab").forEach((b) => {
     b.onclick = () => {
       /* 每次从标签栏回到持仓，分类筛选都归位到「全部」——
@@ -23576,7 +23726,7 @@
     else if (S.page === "review" && S.reviewFromInbox) { S.reviewFromInbox=false; S.page=null; }
     else if (S.page === "review") S.page = "cum";   // 复盘从「收益分析」进，返回回那儿
     else if (S.page === "settings" && S.settingsGroup && !S.directManage) S.settingsGroup = "";
-    else if (S.page && (backToSettings[S.page] || (S.page === "help" && S.settingsGroup === "about"))) S.page = "settings";
+    else if (S.page && (backToSettings[S.page] || (S.page === "help" && (S.settingsGroup === "about" || S.settingsQuery)))) S.page = "settings";
     else if (S.page === "quote" && S.quoteFrom === "multi") {
       S.page = "multi";
       S.quoteFrom = null;

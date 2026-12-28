@@ -144,60 +144,15 @@ body{overscroll-behavior-y:contain}
 .hero .sub{display:flex;gap:22px;margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.16)}
 .hero .sub div{font-size:12px;opacity:.82}
 .hero .sub b{display:block;font-size:15px;font-weight:600;opacity:1;margin-top:2px;font-variant-numeric:tabular-nums}
-/* 我的页四格（昨日收益 / 持有收益 / 累计收益 / 灵活储蓄）：等分列，数字不换行 */
-.hero .sub.four{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
-.hero .sub.four>div{font-size:11.5px;min-width:0}
-.hero .sub.four b{font-size:13.5px;white-space:nowrap}
 /* 没有总资产大数字的版本（配置页）：不铺深橙，和其它卡一样纯白底、深色字 */
 .hero.compact{background:var(--card);color:var(--text);
   box-shadow:var(--shadow);border-radius:var(--radius);padding:16px 18px}
 .hero.compact .sub{margin-top:0;padding-top:0;border-top:0;gap:12px}
 .hero.compact .sub div{font-size:11.5px;opacity:1;color:var(--text3)}
 .hero.compact .sub b{font-size:13.5px;margin-top:3px;opacity:1;color:var(--text)}
-/* 蓝卡最右：进「修改比例」页 */
-.hero .sub .cfgfix{margin-left:auto;flex:0 0 auto;align-self:center;height:28px;padding:0 10px;
-  border-radius:9px;border:0;background:var(--blue-soft);
-  color:var(--blue);font-size:11.5px;font-weight:600;font-family:inherit;white-space:nowrap;
-  -webkit-tap-highlight-color:transparent}
-.hero .sub .cfgfix:active{opacity:.6}
 
-/* ---------- 我的页（照天天基金的排布） ---------- */
-/* 头像和账号在顶栏（见 .top-me），这里上半一分为二：左边总资产、右边灵活储蓄 */
 .hero.me{padding:16px 18px 14px}
-.me-worth{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end}
-.me-half{min-width:0}
-.me-half .label{font-size:11.5px;opacity:.82}
-.me-half .amount{font-size:30px;font-weight:650;letter-spacing:-.02em;margin:3px 0 0;line-height:1.1}
-/* 右半是入口：点一下看现金的存取流水；左边一条竖线把这一行一分为二。
-   只按内容撑开、贴着底部 —— 别铺满整格，否则右上角那只眼睛会被它盖住 */
-.me-cash{position:relative;padding-left:13px;justify-self:start;align-self:end;
-  background:none;border:0;margin:0;
-  text-align:left;color:inherit;font-family:inherit;cursor:pointer;
-  -webkit-tap-highlight-color:transparent}
-.me-cash::before{content:"";position:absolute;left:0;top:1px;bottom:1px;width:1px;
-  background:rgba(255,255,255,.24)}
-.me-cash:active{opacity:.72}
-.me-cash .amount{font-size:24px;opacity:.95}
-.hero .sub.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
-/* 三等分：第一列贴左、第三列贴右、中间那列居中 —— 三列铺满整行才看着"靠边" */
-/* 注意：透明度只能压在标签 span 上。挂在整格上会把数字一起带淡（opacity 是乘性的），
-   之前「数字和文字糊在一起」就是这个原因 */
-.hero .sub.three>div{font-size:13.5px;min-width:0;text-align:left;opacity:1}
-.hero .sub.three>div>span{color:rgba(255,255,255,.88);opacity:.66}
-.hero .sub.three>div:nth-child(2){text-align:center}
-.hero .sub.three>div:nth-child(3){text-align:right}
-/* 数字比标签小一号、纯白满亮 —— 层次靠"标签大而淡、数字小而亮"分开 */
-.hero .sub.three b{font-size:12.5px;font-weight:600;color:#fff;opacity:1;white-space:nowrap}
-/* 能点的两列在数字后面带个小箭头 */
-.hero .sub.three b .ar{font-style:normal;font-size:10.5px;font-weight:400;
-  opacity:.7;margin-left:2px;position:relative;top:-1px}
-.hero .sub.three #latestCell{cursor:pointer}
-/* 右上角眼睛：显示 / 隐藏所有金额。热区给到 40×40，比图标大一圈，好点 */
 .hero.me{position:relative}
-.me-eye{position:absolute;top:4px;right:4px;width:40px;height:40px;border-radius:12px;
-  display:grid;place-items:center;background:transparent;border:0;padding:0;z-index:2;
-  color:rgba(255,255,255,.9);cursor:pointer;-webkit-tap-highlight-color:transparent}
-.me-eye:active{background:rgba(255,255,255,.16)}
 
 /* 基金详情页底部：左卖出、右买入，两个等宽按钮 */
 .fd-acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
@@ -217,10 +172,6 @@ body{overscroll-behavior-y:contain}
 .hold-name{font-size:14px;font-weight:500;line-height:1.28;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hold-meta{font-size:11.5px;color:var(--text3);margin-top:1px;line-height:1.3;font-variant-numeric:tabular-nums;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* 通知正文可能很长（公告原文），给两行，别一行就切掉 */
-.hold-meta.nt-text{white-space:normal;display:-webkit-box;
-  -webkit-line-clamp:2;-webkit-box-orient:vertical}
-.nt-date{font-weight:600;color:var(--text2)}
 /* 记账确认卡：认错基金时的提醒，和「还没填」的可点提示 */
 .txwarn{font-size:11px;line-height:1.35;color:#B45309;margin-top:3px}
 .txfill{font-style:normal;color:var(--blue)}
@@ -229,26 +180,6 @@ body{overscroll-behavior-y:contain}
 .gone-tag{display:inline-block;font-size:9.5px;font-weight:400;color:var(--text3);
   background:#F1F2F4;border-radius:4px;padding:1px 4px;margin-left:5px;vertical-align:1px}
 .hold-val{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
-.hold-pnl{font-size:12px;margin-top:3px;font-variant-numeric:tabular-nums}
-.hold-top{display:flex;align-items:center;gap:6px}
-.hold-top .hold-name{flex:1;min-width:0}
-.hold-spark{flex:0 0 42px;width:42px;display:flex;align-items:center;justify-content:flex-end}
-.hold-spark .spark{display:block}
-/* 分类 / 排序 / ↓ 在左，右侧「＋ 新增」+「更新净值」贴在一起 */
-.catrow{display:flex;align-items:center;gap:3px;margin:2px 0 12px}
-.catrow .txsel{flex:0 1 auto;min-width:0;height:27px;padding:0 5px;gap:3px;font-size:11px;
-  background:#F4F5F7;border-color:transparent}
-/* 升降序：紧跟在「排序」下拉右边的一个小方块 */
-.sortdir{flex:0 0 auto;width:27px;height:27px;border-radius:8px;border:1px solid var(--line);
-  background:#fff;color:var(--text2);font-size:13px;line-height:1;font-family:inherit;
-  display:flex;align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent}
-.sortdir:active{background:var(--blue-soft);color:var(--blue)}
-.catrow .txsel .val{overflow:hidden;text-overflow:ellipsis}
-.catn{font-style:normal;font-size:11px;font-weight:500;color:var(--text3);margin-left:1px}
-/* 原来「＋ 新增」靠 margin-left:auto 贴右，那个按钮删了，改由「更新净值」推到底 */
-.catref{flex:0 0 auto;margin-left:auto;height:27px;padding:0 8px;border:0;border-radius:8px;
-  white-space:nowrap;background:var(--blue-soft);color:var(--blue);font-size:11px;font-weight:600}
-.catref:active{opacity:.6}
 /* 持仓页标题右侧的「＋ 记一笔」：小胶囊，和「更新净值」一个调子 */
 .h-ai{flex:0 0 auto;height:25px;padding:0 9px;border:0;border-radius:8px;
   background:var(--blue-soft);color:var(--blue);font-size:11.5px;font-weight:600;
@@ -261,14 +192,6 @@ body{overscroll-behavior-y:contain}
   font-family:inherit;white-space:nowrap;-webkit-tap-highlight-color:transparent}
 .h-ref:active{background:#EFF1F5}
 
-/* 「＋ 新增」：靠右贴在「更新净值」左边（margin-left:auto 给它，两个一起占右端） */
-.addmini{flex:0 0 auto;margin-left:auto;height:27px;padding:0 7px;border-radius:8px;border:1px solid #C9D6EA;
-  background:var(--blue-soft);color:var(--blue);font-size:11px;font-weight:600;
-  font-family:inherit;white-space:nowrap;-webkit-tap-highlight-color:transparent}
-.addmini:active{opacity:.6}
-.sumbar{background:#F5F6F8;border-radius:10px;padding:9px 12px;font-size:12px;
-  color:var(--text2);line-height:1.75;margin-bottom:10px}
-.sumbar b{color:var(--text);font-weight:600}
 /* 持仓页顶部三格：只数 / 市值 / 浮动盈亏。等宽等高，只有标签 + 数值两行。
    不带单位、不带占比 —— 位数越少越好放，金额位数多时字号再降一档（见 app.js 的 fit） */
 /* 三格汇总：浅橙底，和白色卡片拉开层次（纯白格子在白卡上只剩一圈边，看着发飘） */
@@ -293,25 +216,6 @@ body{overscroll-behavior-y:contain}
 .sumcard .sumcell .sv{color:var(--text)}
 .sumcard .mini-note{color:var(--text3)}
 
-.sumcard .sumcell .sv .svr{opacity:.9}
-/* 汇总卡改成上下两层：主数字一行、明细一行，宽度吃满，不再留半格空白 */
-.sumhead{display:flex;align-items:flex-end;justify-content:space-between;gap:14px}
-.sumh-i{min-width:0}
-.sumh-i .k{font-size:10.5px;color:var(--text3);line-height:1.2}
-.sumh-i .v{font-weight:700;color:var(--text);margin-top:3px;line-height:1.1;
-  font-variant-numeric:tabular-nums;letter-spacing:-.6px;white-space:nowrap;
-  display:flex;align-items:baseline;flex-wrap:wrap;column-gap:4px}
-.sumh-i.r{text-align:right}
-.sumh-i.r .v{justify-content:flex-end}
-.sumh-i .v .svr{font-style:normal;font-size:11px;font-weight:600;opacity:.85;letter-spacing:0}
-.sumfoot{display:flex;gap:12px;margin-top:11px;padding-top:9px;border-top:1px solid #F1F2F4}
-.sf-i{flex:1 1 0;min-width:0;display:flex;align-items:baseline;gap:6px;white-space:nowrap}
-.sf-i.r{justify-content:flex-end}
-.sf-i .k{font-size:10.5px;color:var(--text3);flex:0 0 auto}
-.sf-i .v{font-size:12.5px;font-weight:650;font-variant-numeric:tabular-nums;
-  letter-spacing:-.2px;overflow:hidden;text-overflow:ellipsis}
-.sf-i .v .svr{font-style:normal;font-size:10px;font-weight:600;opacity:.8;margin-left:3px}
-.sumcell .sv .svr{font-style:normal;font-size:9.5px;font-weight:600;opacity:.88;letter-spacing:0}
 /* 列表：外层统一网格，所有行共用列宽 —— 名称列 = 最宽的那个名字，
    这样占比数字紧贴文字，右端又全部对齐在同一条竖线上 */
 /* 列宽只在这里定义一次：数据行和吸顶表头都读它 */
@@ -332,8 +236,6 @@ body{overscroll-behavior-y:contain}
   margin:0 -12px;padding:0 12px;background:var(--card);border-bottom:1px solid var(--line)}
 .barhead>div{font-size:9.5px;color:var(--text3);padding:8px 0 6px;line-height:1.25;letter-spacing:-.2px}
 /* 表头第一格：左边「产品名称」，右边紧跟着分类筛选（原来那一行筛选删掉了） */
-.barhead>div.bh1{display:flex;align-items:center;justify-content:flex-start;gap:6px;
-  padding:6px 0 5px}
 .bh-cat{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:74px;
   height:21px;padding:0 6px;border:0;border-radius:7px;background:#F1F3F6;color:var(--text2);
   font-size:10px;font-weight:600;font-family:inherit;white-space:nowrap;cursor:pointer;
@@ -397,16 +299,6 @@ body{overscroll-behavior-y:contain}
 .info{background:var(--blue-soft);color:var(--blue)}
 
 /* ---------- 分组 ---------- */
-.group-head{display:flex;align-items:baseline;justify-content:space-between;padding:9px 2px 6px}
-.group-head .g-name{font-size:13px;font-weight:600;color:var(--text)}
-.group-head .g-sum{font-size:12px;color:var(--text3);font-variant-numeric:tabular-nums}
-
-/* ---------- 配置条 ---------- */
-.alloc-row{display:flex;align-items:center;gap:10px;margin:9px 0}
-.alloc-name{width:56px;font-size:13px;color:var(--text2);flex-shrink:0}
-.alloc-bar{flex:1;height:8px;border-radius:5px;background:#F1F2F4;overflow:hidden}
-.alloc-fill{height:100%;border-radius:5px;background:var(--pri-bar);transition:width .4s}
-.alloc-pct{width:60px;text-align:right;font-size:12.5px;color:var(--text2);font-variant-numeric:tabular-nums}
 
 /* ---------- 底部导航 ---------- */
 .tabbar{
@@ -534,7 +426,7 @@ body{overscroll-behavior-y:contain}
 .qf-row{
   padding:9px 0;border-bottom:1px solid var(--line)}
 .qf-row>div:first-child{text-align:left}
-/* 第 2 列：单日收益（与持仓页同一口径，有最新净值就显示「今日」，否则「昨日」） */
+/* 第 2 列：单日收益，日期随实际展示的收益明细。 */
 .qf-day{display:flex;flex-direction:column;align-items:flex-end;gap:1px;line-height:1.2;min-width:0}
 /* 第一行：标签在前、金额在后（2026-12-03 用户要求） */
 .qf-day b{display:flex;align-items:baseline;gap:3px;font-size:11.5px;font-weight:600;
@@ -603,9 +495,6 @@ body{overscroll-behavior-y:contain}
   color:rgba(255,255,255,.72)}
 /* 价格区也做成一张白卡，和下面的图表卡同宽对齐（原来直接铺在页面上） */
 .qtop{margin:0 0 12px;padding:12px 14px}
-.qnm{display:flex;align-items:baseline;gap:7px;min-width:0;
-  font-size:15px;font-weight:650;color:var(--text);line-height:1.3}
-.qnm .qcd{flex:0 0 auto;font-size:10.5px;font-weight:500;color:var(--text3);letter-spacing:0}
 /* 大价格在左、六个小统计在右，照东方财富那一版排 */
 .qh{display:flex;align-items:flex-start;gap:10px;margin-top:3px}
 .qh-l{flex:0 0 auto;min-width:104px}
@@ -651,7 +540,7 @@ body{overscroll-behavior-y:contain}
 .qstat.closed{color:#2F6FED;font-weight:650}   /* 已收盘：蓝 */
 .qstat.pre{color:#2AAE55;font-weight:650}      /* 未开盘：绿 */
 .qstat.rest{color:var(--text3)}                /* 休市：灰 */
-/* 周期条右侧两行：上一交易日涨跌在上，行情日期/状态在下。 */
+/* 周期条右侧两行，行情日期和状态在上，对照日涨跌在下。 */
 .qright{margin-left:auto;flex:0 0 auto;display:flex;flex-direction:column;
   align-items:flex-end;gap:1px;line-height:1.25}
 .qyest{flex:0 0 auto;font-size:9.5px;color:var(--text3);white-space:nowrap;
@@ -759,7 +648,6 @@ body{overscroll-behavior-y:contain}
 /* 设置里带一行说明的入口（编辑分类 / 分类排序） */
 .kv .sub2{display:block;font-size:11px;color:var(--text3);font-weight:400;margin-top:2px;line-height:1.3}
 
-
 /* ---------- 逐只加仓阈值 ---------- */
 .achead{display:grid;grid-template-columns:1fr 56px 56px 50px;gap:6px;font-size:11.5px;color:var(--text3);padding:0 2px 6px}
 .acrow{display:grid;grid-template-columns:1fr 56px 56px 50px;gap:6px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
@@ -773,7 +661,6 @@ body{overscroll-behavior-y:contain}
 .ac-off.on{background:#FCEBEB;border-color:#F7C1C1;color:#A32D2D}
 
 /* ---------- 详情页 ---------- */
-.detail-hero{padding:18px 0 6px}
 /* 详情页头部：和下面一样是白卡。以前压成深橙是为了扛住浅红浅绿，
    现在直接用标准红绿 + 深色文字，不需要描边那层补丁了 */
 .fd-head{margin:0 0 12px;padding:16px 16px 14px;color:var(--text);
@@ -784,8 +671,6 @@ body{overscroll-behavior-y:contain}
 .fd-navd{font-size:13px;color:var(--text2);white-space:nowrap;
   font-variant-numeric:tabular-nums;letter-spacing:.2px}
 .fd-name{font-size:18px;font-weight:600;margin-top:4px;line-height:1.3}
-.fd-tags{display:flex;gap:6px;margin-top:7px}
-.fd-tags span{font-size:10.5px;padding:2px 8px;border-radius:9px;background:var(--line-soft);color:var(--text2)}
 .fd-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:10px}
 /* 每格宽度跟着数字走（max-content），标签再两端对齐拉满这个宽度 ——
    这样「+0.07%」和「日涨幅」左右两条边都齐，不会出现标签缩在左边一小截。
@@ -853,10 +738,6 @@ body{overscroll-behavior-y:contain}
 .dpop{flex:0 0 auto;align-self:center;font-size:14px;font-weight:600;color:var(--text3);line-height:1}
 .dpcell span{font-size:10.5px;color:var(--text3)}
 .dpcell b{font-size:14.5px;font-weight:600;font-variant-numeric:tabular-nums}
-/* 标题行右侧的小文字按钮（配置页的「按结余分配」等） */
-.lnkbtn{border:0;background:transparent;color:var(--blue);font-family:inherit;
-  font-size:11.5px;font-weight:600;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.lnkbtn:active{opacity:.55}
 /* 每月投入弹窗：三行输入 → 结余 → 分配表 */
 .mp-in{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
 .mp-in label{display:flex;align-items:center;gap:10px}
@@ -936,7 +817,6 @@ body{overscroll-behavior-y:contain}
   font-size:9.5px;line-height:2.1;font-variant-numeric:tabular-nums}
 .tx-row .d{color:var(--text2)}
 .tx-row .k{font-weight:600;white-space:nowrap}
-.tx-year{font-size:9.5px;color:var(--text3);opacity:.85;margin:3px 0 1px;letter-spacing:.02em}
 .nh-more{color:var(--blue);font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;padding-left:3px}
 /* 收益明细标题右侧的排序切换 */
 .pnlsort{flex:0 0 auto;border:1px solid var(--line);background:#fff;color:var(--text2);
@@ -947,10 +827,6 @@ body{overscroll-behavior-y:contain}
 .fd-periods{display:flex;justify-content:space-between;gap:2px;padding:6px 2px 0}
 .fd-periods button{flex:1;background:none;border:0;font-family:inherit;font-size:12px;color:var(--text3);padding:7px 0}
 .fd-periods button.on{color:var(--blue);font-weight:600}
-.detail-name{font-size:19px;font-weight:650;letter-spacing:-.01em}
-.detail-code{font-size:12.5px;color:var(--text3);margin-top:4px;font-variant-numeric:tabular-nums}
-.detail-nav{display:flex;align-items:flex-end;gap:10px;margin-top:14px}
-.detail-nav .v{font-size:32px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .kv{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
 .kv:last-child{border-bottom:0}
 .kv .k{color:var(--text2)}
@@ -966,15 +842,6 @@ body{overscroll-behavior-y:contain}
 .btn-ghost:active{background:#E6E8EC}
 .btn-danger{background:var(--down-bg);color:var(--down)}
 .btn-block{display:flex;width:100%}
-/* AI 多图确认：合并 / 逐笔切换 + 可改的确认日期 */
-.mergetabs{display:flex;gap:6px;margin:0 0 10px}
-.mergetabs button{flex:1;height:32px;border-radius:9px;background:#fff;border:1px solid var(--line);
-  font-size:12px;color:var(--text2)}
-.mergetabs button.on{background:var(--blue-soft);border-color:#EADFD8;color:var(--blue);font-weight:600}
-.dtin{height:25px;border:1px solid var(--line);border-radius:7px;background:#FAFBFC;padding:0 5px;
-  font-size:11.5px;color:var(--text2);font-variant-numeric:tabular-nums;width:118px;
-  -webkit-appearance:none;appearance:none;vertical-align:middle}
-.dtin:focus{border-color:var(--blue);background:#fff;outline:none}
 
 /* 空账号「开始使用」卡片 + 首次向导的步骤行 */
 .startcard{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:20px 18px 18px}
@@ -1213,24 +1080,11 @@ body{overscroll-behavior-y:contain}
 /* ---------- 使用说明 ----------
    2026-11 重排：原来 9 段 40 条长段落太碎，改成「分组标题 + 短句」，
    数字口径单独做成对照表（左术语右公式），整页字数压掉一半。 */
-.help-lead{font-size:12.5px;line-height:1.7;color:var(--text3);margin:2px 2px 14px}
-.help-lead b{color:var(--blue-deep);font-weight:600}
-.hsec{margin-bottom:14px}
-.hsec-t{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:650;
-  color:var(--blue-deep);margin:0 3px 7px}
-.hsec-t i{flex:0 0 auto;width:17px;height:17px;border-radius:6px;background:var(--blue-soft);
-  color:var(--blue);font-style:normal;font-size:10.5px;font-weight:700;display:grid;place-items:center}
 .hcard{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:12px 15px}
 .hli{position:relative;padding-left:11px;font-size:12.5px;line-height:1.72;color:var(--text2);margin:0 0 6px}
 .hli:last-child{margin-bottom:0}
 .hli::before{content:"";position:absolute;left:1px;top:8px;width:3px;height:3px;border-radius:50%;background:#C4CBD8}
 .hli b{color:var(--text);font-weight:600}
-.hdef{display:flex;align-items:baseline;gap:10px;font-size:12.5px;line-height:1.7;
-  padding:6px 0;border-top:1px solid var(--line)}
-.hdef:first-child{border-top:0;padding-top:0}
-.hdef .k{flex:0 0 58px;color:var(--text);font-weight:600}
-.hdef .v{flex:1;min-width:0;color:var(--text2)}
-.hdef .v b{color:var(--text);font-weight:600}
 .help-foot{font-size:11.5px;color:var(--text3);text-align:center;margin:16px 0 6px}
 
 /* ---------- 复盘页 ---------- */
@@ -1269,9 +1123,6 @@ body{overscroll-behavior-y:contain}
   font-size:12px;color:var(--text2);margin-bottom:4px}
 .nc-hint{font-size:10.5px;color:var(--text3);font-weight:400;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
-.nc-wrap{height:130px}
-.nc-wrap svg{width:100%;height:100%;display:block}
-.nc-foot{display:flex;justify-content:space-between;font-size:10px;color:var(--text3);margin-top:2px}
 .rvpick-list{position:relative;border-radius:12px;overflow-y:auto;max-height:56vh;-webkit-overflow-scrolling:touch}
 .rvpick-row{display:flex;align-items:center;justify-content:space-between;
   padding:13px 6px;font-size:14.5px;color:var(--text);
@@ -1385,12 +1236,6 @@ body{overscroll-behavior-y:contain}
 .updbar .upd-x{background:transparent;border:0;color:rgba(255,255,255,.75);
   font-size:17px;line-height:1;padding:0 2px;flex-shrink:0}
 
-/* 信息页顶部的「交易录入」入口（原浮动加号已删除） */
-.inbox-bar{display:flex;justify-content:flex-end;margin:0 0 10px}
-.tx-entry{display:inline-flex;align-items:center;gap:4px;height:36px;padding:0 14px;
-  border-radius:11px;border:1px solid var(--line);background:#fff;color:var(--blue);
-  font-family:inherit;font-size:13.5px;font-weight:600;cursor:pointer}
-.tx-entry:active{background:#F5F6F8}
 /* ---------- AI 记账：输入框 + 框外右侧的加号 ---------- */
 .airow{display:flex;align-items:flex-start;gap:8px;margin-bottom:14px}
 /* 输入框本体：只装「缩略图行 + 文字」，宽度由 flex 让给右边的加号 */
@@ -1431,29 +1276,6 @@ body{overscroll-behavior-y:contain}
 .iv-body{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 12px 20px}
 .iv-body img{display:block;width:100%;max-width:760px;margin:0 auto;border-radius:8px;background:#fff}
 
-/* ---------- 配置页 ---------- */
-.cfgrow{padding:13px 0;border-bottom:1px solid var(--line)}
-.cfgrow:last-of-type{border-bottom:0}
-.cfg-top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:7px}
-.cfg-name{font-size:14px;font-weight:600}
-.cfg-dev{font-size:12.5px;font-variant-numeric:tabular-nums;font-weight:600}
-.cfg-bars{display:flex;flex-direction:column;gap:4px;margin-bottom:7px}
-.cfgbar{display:block;height:7px;border-radius:4px;background:#F1F2F4;overflow:hidden}
-.cfgbar.tgt{background:#F7F8FA}
-.cfgbar .cfgf{display:block;height:100%;border-radius:4px;background:var(--pri-bar)}
-.cfgbar.tgt .cfgf{background:#CBD5E1}
-.cfg-nums{display:flex;justify-content:space-between;font-size:11.5px;color:var(--text3)}
-.cfglegend{display:flex;gap:14px;font-size:11.5px;color:var(--text3);margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
-.cfglegend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
-
-/* ---------- 配置页：三档切换 ---------- */
-.tierbar{display:flex;gap:6px;margin:10px 0 6px}
-.tierchip{flex:1;border:1px solid var(--line);background:#fff;border-radius:10px;padding:7px 4px;
-  text-align:center;line-height:1.3;transition:background .15s,border-color .15s}
-.tierchip b{display:block;font-size:12px;color:var(--text2);font-weight:600}
-.tierchip i{display:block;font-style:normal;font-size:9px;color:var(--text3);margin-top:1px}
-.tierchip.on{border-color:var(--blue);background:var(--blue-soft)}
-.tierchip.on b{color:var(--blue)}
 /* 配置页沿用墨橙概览和白色明细，表头上下两行分别对应每个数值。 */
 .ink-secondary[data-ink="config"]{padding-top:0!important}
 .ink-hero.cfg-summary{padding:3px max(18px,var(--pad)) 16px}
@@ -1505,7 +1327,6 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .cfg-acts .btn{width:100%;margin:0}
 .cfg-sheet .cfg-acts .btn-ghost{background:#fff;border:1px solid #ced6e1}
 
-
 /* ---------- 目标比例编辑器 ---------- */
 .tghead{font-size:12px;color:var(--text3);margin:12px 0 2px;font-weight:600}
 .tgedit{display:flex;align-items:center;gap:5px;padding:7px 0;border-bottom:1px solid var(--line)}
@@ -1543,8 +1364,6 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
   background:#F1F3F6;border-radius:4px;padding:1px 4px;margin-left:3px;vertical-align:1px}
 
 /* ---------- 首页快捷入口（支付宝式） ---------- */
-.quickcard{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;background:#fff;
-  border-radius:var(--radius);box-shadow:var(--shadow);padding:11px 6px;margin-top:10px}
 .qitem{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11.5px;color:var(--text2)}
 .qitem:active{opacity:.65}
 .qico{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
@@ -1723,24 +1542,9 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .aiedisc:active{opacity:.6}
 
 /* ---------- 收益日历 ---------- */
-/* 收益明细：日历这一条横向滑动（右滑每日盈亏 / 左滑基金涨跌），下面明细不动。
-   不交给浏览器原生横滚 —— 图表的 canvas 会吃掉横向手势，改成 JS 跟手拖，整页任何位置都能划 */
-.pnl-scroll{display:flex;overflow-x:hidden;overflow-y:hidden;
-  -webkit-overflow-scrolling:touch;scrollbar-width:none;margin-top:12px;touch-action:pan-y}
-.pnl-scroll::-webkit-scrollbar{display:none}
-.pnl-panel{flex:0 0 100%;width:100%;min-width:0;scroll-snap-align:center;scroll-snap-stop:always}
 /* 图表卡片：不再撑满整格，高度压到 210px，下面是滑动提示 */
 .pnl-card{display:flex;flex-direction:column}
 .pnl-card .chart-box{height:210px;flex:none}
-.pnl-hint{display:flex;align-items:center;justify-content:center;gap:6px;
-  font-size:11.5px;color:var(--text3);margin-top:8px}
-/* 底部那行：既能滑也能点 —— 点一下换到下一张图，省得非要拖动 */
-.pnl-swap{display:inline-flex;align-items:center;gap:5px;border:0;background:none;
-  font-family:inherit;font-size:11.5px;color:var(--text3);padding:6px 11px;border-radius:9px;
-  -webkit-tap-highlight-color:transparent}
-.pnl-swap:active{background:#EEF0F4}
-.pnl-swap svg{flex:0 0 auto;opacity:.75}
-.pnl-panel .calwrap{margin-top:0;height:100%}
 .pnl-h{font-size:14.5px;font-weight:600;text-align:center;color:var(--text);margin:0 0 10px}
 .calwrap{background:#fff;border-radius:14px;box-shadow:var(--shadow);padding:12px 10px 14px;margin-top:12px}
 .calhead{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 6px 10px}
@@ -1756,8 +1560,6 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .calhead button{width:30px;height:30px;border-radius:15px;background:#F1F2F4;color:var(--text2);
   font-size:16px;line-height:1;display:grid;place-items:center}
 .calhead button:disabled{opacity:.32}
-/* 日历标题栏右侧那个「⇄ 收益率」不是圆形箭头，单独放开尺寸 */
-.calhead .pnl-by{width:auto;height:26px;border-radius:8px;padding:0 7px;font-size:11px;letter-spacing:-.2px}
 .calweek{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:6px}
 .calweek div{text-align:center;font-size:11px;color:var(--text3)}
 .calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
@@ -1779,48 +1581,10 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .calcell.zero .cd,.calcell.zero .cp{color:#B0B6C0}
 .calcell.sel{outline:2px solid var(--blue);outline-offset:-1px}
 
-/* ===== 「我的」页：照支付宝理财账户的版式 =====
-   白卡替代原来的橙色 hero —— 一屏里要放总资产、三列、月对比、资产明细，
-   橙色渐变压不住这么多文字，白底反而层次清楚 */
-.mecard{background:#fff;border-radius:16px;box-shadow:var(--shadow);padding:15px 16px 0;margin-top:12px}
-.mecard-hd{display:flex;align-items:center;gap:5px}
-.mecard-hd .t{font-size:13px;color:var(--text2);font-weight:500;letter-spacing:.01em}
-.me-eye2{border:0;background:none;padding:1px;margin:0;color:var(--text3);cursor:pointer;
-  display:flex;align-items:center;-webkit-tap-highlight-color:transparent}
-.me-eye2:active{opacity:.6}
-.me-hd-r{margin-left:auto;display:flex;align-items:center;gap:10px}
-.me-analink{border:0;background:none;padding:0;font-family:inherit;font-size:11.5px;
-  color:var(--text3);cursor:pointer;-webkit-tap-highlight-color:transparent}
-.me-analink:active{opacity:.6}
-.me-big{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-top:5px}
-.me-big .v{font-size:31px;font-weight:700;letter-spacing:-.025em;line-height:1.12;
-  font-variant-numeric:tabular-nums;color:var(--text)}
-/* 右上角迷你曲线：只看形状，不给刻度 —— 想看细节点「收益分析」 */
-.me-spark{flex:0 0 96px;width:96px;height:38px;margin-top:7px}
-.me-spark .mg-svg{width:96px;height:38px;display:block}
-/* 两列：盈亏（含括号里的百分比）｜累计盈亏（含百分比）。
-   原来三列把「收益率」单拎一列，和左边的金额分家，读的时候要在两处对——并进来更省眼 */
-.me3{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
-  margin:13px -16px 0;padding:11px 16px 13px;border-top:1px solid #F2F4F8}
-.me3 .k{font-size:11.5px;color:var(--text3);white-space:nowrap}
-.me3 .v{display:flex;align-items:baseline;gap:5px;margin-top:3px}
-.me3 .v b{font-size:16px;font-weight:650;font-variant-numeric:tabular-nums;
-  white-space:nowrap;letter-spacing:-.02em}
-/* 括号里的收益率：比金额小一档、同色但压淡，读作「金额（占比）」 */
-.me3 .v .p{font-style:normal;font-size:11.5px;font-weight:500;opacity:.9;
-  font-variant-numeric:tabular-nums;letter-spacing:0;white-space:nowrap}
 /* 上月收益：浅灰底把这一块和上面的三列分开，读作「上个月的结论」 */
 .memon{margin:0 -16px;padding:4px 16px 0;background:#FAFBFD;border-top:1px solid #F2F4F8}
 /* 折叠后这块就是卡片底部，得自己留出下边距，否则文字贴着圆角 */
 .memon.folded{padding-bottom:8px}
-/* 标题整行都能点（不只箭头）：手机上点小图标太费劲 */
-/* 上下各留 8px：文字位置不变，但可点高度从 19px 抬到 35px，手指不容易点偏 */
-.memon-t{display:flex;align-items:center;justify-content:space-between;gap:8px;
-  width:100%;border:0;background:none;padding:8px 0;margin:0;
-  font-family:inherit;text-align:left;font-size:12.5px;color:var(--text2);line-height:1.5;
-  cursor:pointer;-webkit-tap-highlight-color:transparent}
-.memon-t:active{opacity:.7}
-.memon-t b{font-weight:650;font-variant-numeric:tabular-nums}
 /* 箭头：展开朝上、收起朝下（转 180°） */
 .mon-ar{flex:0 0 auto;width:14px;height:14px;color:#8A93A0;
   transition:transform .18s ease;transform-origin:50% 50%}
@@ -1832,35 +1596,20 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .mebar .fl{display:block;height:100%;border-radius:4px;min-width:3px}
 .mebar .vl{font-size:11.5px;font-weight:600;text-align:right;font-variant-numeric:tabular-nums;
   white-space:nowrap}
-.mebeat{margin:10px 0 0;font-size:11.5px;color:var(--text2);text-align:right}
-.mebeat b{font-weight:650;font-variant-numeric:tabular-nums}
 .metip{margin:11px -16px 0;padding:9px 16px 10px;background:#FFF9EC;border-top:1px solid #F7EEDC;
   font-size:11.5px;color:#8A6B2E;line-height:1.45}
 .metip b{font-weight:650;font-variant-numeric:tabular-nums}
 .metip .meprog{display:block;margin-top:3px;color:#A0803C}
 /* 资产明细：2 列 × N 行，中间竖线、行间横线（照支付宝那张表） */
 .measset{background:#fff;border-radius:16px;box-shadow:var(--shadow);padding:14px 0 4px;margin-top:12px}
-.measset-hd{display:flex;align-items:center;justify-content:space-between;
-  font-size:13px;color:var(--text2);font-weight:500;padding:0 16px 4px}
-.me-cfg{border:0;background:none;padding:0;font-family:inherit;font-size:11.5px;
-  color:var(--text3);cursor:pointer;-webkit-tap-highlight-color:transparent}
-.me-cfg:active{opacity:.6}
-.measset-g{display:grid;grid-template-columns:1fr 1fr}
 .measset-i{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;
   padding:10px 16px 11px;min-width:0}
 .measset-i:nth-child(odd){border-right:1px solid #F2F4F8}
 .measset-i:nth-child(n+3){border-top:1px solid #F2F4F8}
-.measset-i .md-l{min-width:0}
 .measset-i .n{font-size:11.5px;color:var(--text3);line-height:1.25;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .measset-i .v{font-size:15px;font-weight:500;margin-top:2px;font-variant-numeric:tabular-nums;
   letter-spacing:-.02em;white-space:nowrap}
-/* 右列：单日 / 累计两行，标签一列、数值一列，数值右对齐 —— 两行的数字才会齐 */
-.measset-i .md-r{display:grid;grid-template-columns:auto auto;column-gap:5px;row-gap:1px;
-  justify-items:end;align-items:baseline;text-align:right;flex:0 0 auto}
-.measset-i .md-r .lb{font-size:9.5px;color:var(--text3);line-height:1.45}
-.measset-i .md-r .vl{font-size:9.5px;font-weight:500;line-height:1.45;
-  font-variant-numeric:tabular-nums;white-space:nowrap}
 .measset-i.go{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .measset-i.go:active{opacity:.65}
 
@@ -2091,9 +1840,12 @@ button.ink-aux{padding-inline:12px 0}
 .ink-metric{font-size:11.5px;display:block;min-width:0;padding-inline:0;overflow-wrap:anywhere;text-align:center;align-self:start}
 .ink-metrics>.ink-metric:first-child{text-align:left}
 .ink-metrics>.ink-metric:last-child{text-align:right}
-.ink-metric>span{color:#bfc9d7}
-.ink-metric>b{font:450 clamp(13px,4.4vw,18px)/1.18 var(--ink-number);display:block;margin-top:4px}
-.ink-metric>small{display:block;margin-top:1px;font:450 12px/14px var(--ink-number);font-variant-numeric:tabular-nums}
+.ink-metric>span:first-child{color:#bfc9d7}
+.ink-metric>b,.ink-gain{font:450 clamp(13px,4.4vw,18px)/1.18 var(--ink-number);display:block;margin-top:4px}
+/* 金额和括号内的收益率一起适配列宽，缩放后仍共用基线，字号保持 2:1。 */
+.ink-gain{white-space:nowrap}
+.ink-gain>b{font:inherit}
+.ink-gain>small{font-size:.5em;margin-left:.4em}
 /* 通栏白底的上圆角藏在深色概览下。透明顶边抵消上移，不移动内容或裁剪吸顶表头。 */
 .ink-positions,.ink-shortcuts,.wrap[data-ink="watch"] .wtcard,.ink-tabs,.cfg-sheet{
   --ink-overlap:5px;position:relative;background:white;
@@ -2535,7 +2287,7 @@ button.ink-aux{padding-inline:12px 0}
 .dc-month i,.dc-month b{display:block;border-radius:5px;height:6px;background:#e9e9eb}
 .dc-month strong{text-align:right;font-weight:500}
 
-.ledger-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:10px 0}
+.ledger-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(48px,.72fr);gap:6px;margin:10px 0}
 .ledger-tools button,.ledger-filter button{font-weight:500;font-size:13px;color:var(--text,#212329);background:var(--card,#fff);border:1px solid var(--line,#e4e4e7);border-radius:11px;padding:9px 2px;min-height:40px}
 .ledger-tools .selected,.ledger-filter button{background:#fff0df;color:#95450b;border-color:#ffd6ad}
 .ledger-filter{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;margin-bottom:8px;overflow-wrap:anywhere}
@@ -2819,4 +2571,31 @@ button.ink-aux{padding-inline:12px 0}
  .wk-review .wr-pair b{letter-spacing:-.45px}
  .wk-review .wr-panel{padding:12px 10px}
  .wk-review .wr-ai{padding:0}
+}
+
+/* 本地搜索。列表可滚动，输入框始终保留取消按钮的触屏区域。 */
+.local-find{position:relative;display:flex;align-items:center;flex:1;min-width:0}
+.local-find input[type="search"]{width:100%;min-width:0;padding-right:38px}
+.local-find input::-webkit-search-cancel-button,.local-find input::-webkit-search-decoration{display:none}
+.local-find .find-clear{position:absolute;right:0;top:50%;transform:translateY(-50%);display:grid;place-items:center;
+  width:36px;height:36px;border:0;padding:0;background:none;font:22px/1 system-ui;color:var(--text2);cursor:pointer}
+.ink-search .local-find{height:100%}
+.ink-search .find-clear{color:#dbe0ea}
+.manual .local-find{margin-bottom:14px}
+.manual .local-find input,#svcFilter{margin:0}
+.dc .local-find{margin:6px 0 10px}
+#inkFound,#setMatches,#svcResults,.local-picks{max-height:min(44vh,330px);overflow-y:auto;overscroll-behavior:contain}
+#inkFound:empty{display:none}
+#view .find-active,#sheetBody .find-active{background:var(--blue-soft);color:var(--blue-deep);outline:2px solid var(--blue);outline-offset:-2px}
+.local-picks{margin-bottom:6px;border-radius:10px;background:#f6f7fa}
+.local-picks button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:7px;min-height:40px;
+  background:none;text-align:left;color:var(--text);font-size:13px;padding:8px 10px}
+.local-picks span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.local-picks b{font-size:12px;color:var(--text2)}
+.local-picks .ql-empty{padding:9px}
+@media (max-width:365px){
+  .pnl-tools{gap:3px;padding-inline:0}
+  .pnl-tools .pt-grp button{width:27px;height:30px}
+  .pnl-tools .pt-gran{min-width:0}
+  .pnl-tools .pt-gran button{flex:1;min-width:0;padding:6px 0}
 }
