@@ -899,9 +899,8 @@ body{overscroll-behavior-y:contain}
 .watch-search input::-webkit-search-cancel-button,.watch-search input::-webkit-search-decoration{-webkit-appearance:none;display:none}
 .watch-search button{display:grid;place-items:center;flex:none;width:39px;height:41px;margin-left:-7px}
 .watch-search button span{display:block;background:#8994a5;color:white;border-radius:50%;width:17px;height:17px;font:16px/17px Arial,sans-serif}
-#wList,#hpRes{max-height:min(322px,calc(82vh - 158px));max-height:min(322px,calc(82dvh - 158px));
+#hpRes{max-height:clamp(110px,36vh,286px);max-height:clamp(110px,36dvh,286px);
   overflow-y:auto;overscroll-behavior:contain;margin-top:5px}
-#hpRes{max-height:clamp(110px,36vh,286px);max-height:clamp(110px,36dvh,286px)}
 .wspick{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:54px;
   width:100%;padding:9px 7px;text-align:left;font-size:14px;color:var(--text);border-bottom:1px solid var(--line)}
 .wspick:last-child{border-bottom:0}
@@ -1694,8 +1693,6 @@ button.cfg2-da{cursor:pointer;width:100%;min-height:40px;justify-content:center}
 .svc-link{background:#fff3e9;color:#b8440b;font-weight:600;border-radius:10px;margin:9px 0 1px;padding:9px 11px;white-space:normal;overflow-wrap:anywhere}
 .svc-link span,.chat-in{min-width:0}
 .svc-question:active,.svc-link:active{color:#b8440b;background:#ffede1}
-#svcFilter{display:block;width:100%;margin:6px 0 10px}
-#svcResults{padding:0 3px}
 .chatbar{position:fixed;left:50%;transform:translateX(-50%);width:100%;max-width:560px;bottom:0;
   display:flex;gap:8px;align-items:center;z-index:30;
   padding:8px 14px calc(8px + env(safe-area-inset-bottom,0px));
@@ -2582,9 +2579,20 @@ button.ink-aux{padding-inline:12px 0}
 .ink-search .local-find{height:100%}
 .ink-search .find-clear{color:#dbe0ea}
 .manual .local-find{margin-bottom:14px}
-.manual .local-find input,#svcFilter{margin:0}
+.manual .local-find input{margin:0}
 .dc .local-find{margin:6px 0 10px}
-#inkFound,#setMatches,#svcResults,.local-picks{max-height:min(44vh,330px);overflow-y:auto;overscroll-behavior:contain}
+#setMatches,.local-picks{max-height:min(44vh,330px);overflow-y:auto;overscroll-behavior:contain}
+/* 独立搜索页。输入框与返回键同排，滚动只发生在下面的候选区。 */
+.topbar[data-ink="search"] h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#pageSearch{flex:1;min-width:0;height:40px;padding-right:3px}
+#pageSearch .ink-icon{flex:none;width:18px;height:18px}
+#pageSearch input{font-size:16px;padding-left:0}
+#pageSearch #wCode::-webkit-search-cancel-button{display:none}
+#wClear{display:grid;place-items:center;flex:none;width:36px;height:36px;font:22px/1 system-ui;color:#dbe0ea}
+#inkFound,#svcResults,#wList{overflow-y:auto;overscroll-behavior:contain;margin-top:5px;background:var(--card);border-radius:16px}
+#svcResults,#wList{padding:0 14px}
+#svcResults .svc-question{min-height:50px;font-size:14px}
+#wList .wspick{padding-inline:2px}
 #inkFound:empty{display:none}
 #view .find-active,#sheetBody .find-active{background:var(--blue-soft);color:var(--blue-deep);outline:2px solid var(--blue);outline-offset:-2px}
 .local-picks{margin-bottom:6px;border-radius:10px;background:#f6f7fa}

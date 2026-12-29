@@ -143,8 +143,8 @@
   }
 
   /* 版本号：三段式（主.次.修订），只给人看；构建号单独放，只用于缓存刷新和更新比对 */
-  const APP_VER = "v2.10.386";
-  const APP_BUILD = "2.10.386";
+  const APP_VER = "v2.10.387";
+  const APP_BUILD = "2.10.387";
   /* 涨跌主色：和 app.css 的 --up / --down 同一套（大红 + 鲜绿，照东方财富的调子）。
      这里放在最前面，后面 toneColor / watchTone / 图表都引用它，改色只改这一处。 */
   const C_UP = "#E4423A", C_DOWN = "#2AAE55";
@@ -6319,16 +6319,12 @@
 
   /* 首页指数和自选共用联想与键盘操作，各自处理选中后的验价、保存和关闭。 */
   function openWatchAdd() {
-    openSheet(
-      '<div class="sheet-head"><h3>添加自选</h3><button class="icon-btn" id="shClose" aria-label="关闭添加自选">✕</button></div>'+
-      marketSearchHtml()
-    );
-    bindMarketSearch();
+    openSearchPage("watch");
   }
 
   function marketSearchHtml(head=false) {
     const list=head?"hpRes":"wList";
-    return '<div class="watch-search">'+inkIcon("search")+
+    return '<div class="'+(head?"watch-search":"ink-search")+'">'+inkIcon("search")+
         '<input id="'+(head?"hpKw":"wCode")+'" type="search" role="combobox" aria-autocomplete="list" aria-controls="'+list+'" aria-expanded="false" '+
           'aria-label="搜索名称、代码或拼音" placeholder="搜索名称、代码或拼音" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60">'+
         '<button type="button" id="'+(head?"hpClear":"wClear")+'" aria-label="清空搜索" title="清空搜索" hidden><span aria-hidden="true">×</span></button></div>'+
@@ -6341,7 +6337,8 @@
     const msg=$(head?"hpTip":"wSearchStatus"),mask=$("sheetMask"),prefix=head?"hpPick":"wPick";
     const owner=accountKey(),cache=new Map();
     let timer,request,seq=0,rows=[],selected=-1,composing=false,adding=false,searchNow=null;
-    const alive=()=>input.isConnected&&mask.classList.contains("on")&&owner===accountKey();
+    const alive=()=>input.isConnected&&owner===accountKey()&&
+      (head?mask.classList.contains("on"):S.page==="search" && S.searchPage?.kind==="watch");
     const notice=(text="",error=false)=>{msg.textContent=text;msg.classList.toggle("warn",error);};
     function cancel() {
       ++seq;clearTimeout(timer);searchNow=null;
@@ -6447,8 +6444,8 @@
         await saveWatch(next);
         if(owner!==accountKey())return;
         S.wq[q]={...quote,at:Date.now()};
-        if(ticket===seq&&alive())closeSheet();
-        if(!mask.classList.contains("on"))render();
+        if(ticket===seq&&alive())closeSearchPage();
+        else if(!S.page && !S.detailCode && S.tab==="watch" && !mask.classList.contains("on"))render();
         flash("已添加「"+(name||quote.name||watchCodeLabel(q))+"」");
       } catch {
         const reason=next?"自选保存失败，请重试":"暂时取不到行情，请重试";
@@ -6457,15 +6454,19 @@
       } finally {lock(false);}
     }
     function outside(e) {
-      if(e.target.closest(".watch-search,#wList,#hpRes,#shClose,#hpCom [data-add],#hpSel [data-del],#hpReset")||adding)return;
+      if(e.target.closest(".watch-search,#pageSearch,#wList,#hpRes,#backBtn,#shClose,#hpCom [data-add],#hpSel [data-del],#hpReset")||adding)return;
       if(!rows.length&&!searchNow&&!request&&!msg.textContent)return;
       // 第一次点空白只收起候选。保留关键词，点输入框可重新展开。
       if(e.target===mask)e.stopPropagation();
       collapse();input.blur();
     }
-    mask.addEventListener("click",outside,true);
-    watchSearchCleanup=()=>{cancel();mask.removeEventListener("click",outside,true);watchSearchCleanup=null;};
-    $("shClose").onclick=closeSheet;
+    const host=head?mask:document;
+    host.addEventListener("click",outside,true);
+    const cleanup=()=>{cancel();host.removeEventListener("click",outside,true);};
+    if(head){
+      watchSearchCleanup=()=>{cleanup();watchSearchCleanup=null;};
+      $("shClose").onclick=closeSheet;
+    }
     clear.onpointerdown=e=>e.preventDefault();
     clear.onclick=()=>{composing=false;input.value="";refresh();input.focus();};
     list.onclick=e=>{
@@ -6483,7 +6484,8 @@
       if(composing||e.isComposing||e.keyCode===229||adding)return;
       if(e.key==="Escape") {
         e.preventDefault();e.stopPropagation();
-        if(rows.length||searchNow||request||msg.textContent)collapse();else closeSheet();
+        if(rows.length||searchNow||request||msg.textContent)collapse();
+        else if(head)closeSheet();else closeSearchPage();
       } else if(e.key==="ArrowDown"||e.key==="ArrowUp") {
         e.preventDefault();
         if(!rows.length){if(searchNow)searchNow();else if(!request)refresh();return;}
@@ -6503,7 +6505,7 @@
       }
     };
     input.focus({preventScroll:true});
-    return {alive,notice,lock,repaint:()=>paint(rows)};
+    return {alive,notice,lock,cleanup,repaint:()=>paint(rows)};
   }
 
   /* ---------- 分红自动检测 ---------- */
@@ -7433,6 +7435,7 @@
   let pendingOtp = null;
 
   function showLogin() {
+    resetSearchPage();
     resetServiceChat();
     $("loginView").hidden = false;
     $("appView").hidden = true;
@@ -7878,6 +7881,10 @@
   }
 
   function render(reason) {
+    if(S.searchPage && S.searchPage.owner!==accountKey())resetSearchPage();
+    // 搜索页已挂载时，后台更新不重建输入框，也不重新发起自选联想。
+    if(S.page==="search" && $("pageSearch")){updateInboxDot();return;}
+    if(disposeSearchPage)disposeSearchPage();
     // 同步只改数据。表单的草稿、光标和输入法候选留在当前 DOM，离开时正常重绘。
     if (reason === "sync" && (["txedit","cfgTargets","targets","addcfg","sharecheck","catedit",
       "catord","ai","chat"].includes(S.page) || S.wedit ||
@@ -7982,7 +7989,10 @@
     /* 阶段预览是一次性的：只要这屏不是配置页，就把预览档位丢掉。
        这样从任何页面回到配置，看到的都是「当前阶段」，不会停在上次预览的档上。 */
     if (!(S.page === "config" && !S.detailCode)) S.cfgTier = null;
-    if (!S.detailCode) S.detailFrom = null;
+    // 从搜索结果进详情，再进入记账时，暂时清空的 detailCode 不应切断返回路径。
+    const fromSearchTrade = S.page === "ai" && S.aiFrom?.detailCode && S.detailFrom === "search";
+    if (!S.detailCode && !fromSearchTrade) S.detailFrom = null;
+    if (S.page !== "search" && S.detailFrom !== "search") S.searchPage = null;
 
     if (S.page !== "notice") { S.noticeCode = ""; S.noticeId = ""; }
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === S.tab));
@@ -7997,7 +8007,7 @@
     const onHold = !isSub && S.tab === "holdings";
     if ($("topHold")) {
       $("topHold").hidden = !onHold;
-      $("findHold").onclick = findHolding;
+      $("findHold").onclick = () => openSearchPage("holdings");
       $("hAi").onclick = () => openAiTrade();
     }
     const inkPage = isSub ? (S.page || "detail") : S.tab;
@@ -8007,6 +8017,7 @@
     $("topbar").classList.toggle("ink-primary",!isSub);
     const titles = { holdings: "持仓", watch: "自选", config: "配置", alerts: "信息", me: "我的", detail: "基金详情" };
     $("pageTitle").textContent = S.page === "tx" ? "交易流水"
+      : S.page === "search" ? SEARCH_TITLES[S.searchPage.kind]
       : S.page === "txedit" ? "编辑流水"
       : S.page === "fundtx" ? "交易记录"
       : S.page === "funddaily" ? "每日收益"
@@ -8058,6 +8069,7 @@
       try { signals = inboxSignals(); } catch (e) {}
     }
     if (S.page === "tx") renderTxPage(txPosition);
+    else if (S.page === "search") renderSearchPage();
     else if (S.page === "txedit") renderTxEdit();
     else if (S.page === "fundtx") renderFundTxPage(txPosition);
     else if (S.page === "funddaily") renderFundDailyPage();
@@ -9534,21 +9546,93 @@
     return update;
   }
 
-  function findHolding() {
-    const funds = held().filter(h => h.kind !== "cash");
-    openSheet('<div class="sheet-head"><h3>查找持仓</h3><button class="icon-btn" id="shClose" aria-label="关闭">'+inkIcon("close")+'</button></div>'+
-      '<div class="field"><input id="inkQuery" type="search" aria-label="搜索持仓" placeholder="资产名称或代码" autocomplete="off"></div><div id="inkFound"></div>');
-    $("shClose").onclick = closeSheet;
-    const q = $("inkQuery");
-    bindLocalSearch(q,$("inkFound"),()=>{
-      const key = q.value.trim().toLowerCase();
-      if (!key) { $("inkFound").replaceChildren(); return; }
-      const list = funds.filter(h => (h.name+" "+h.code).toLowerCase().includes(key));
-      $("inkFound").innerHTML = list.map((h,i) => settingRow("inkFound"+i,esc(h.name || h.code),esc(h.code))).join("") ||
+  const SEARCH_TITLES={holdings:"查找持仓",watch:"添加自选",service:"查找功能"};
+  let disposeSearchPage=null;
+  function resetSearchPage(){
+    disposeSearchPage?.();
+    if(S.page==="search")S.page=null;
+    if(S.detailFrom==="search")S.detailFrom=null;
+    S.searchPage=null;
+  }
+  function openSearchPage(kind){
+    if(S.page==="search")return;
+    S.searchPage={kind,owner:accountKey(),from:S.page,top:window.scrollY,query:"",offset:0};
+    S.page="search";
+    render();
+    $("pageSearch")?.querySelector("input")?.focus({preventScroll:true});
+  }
+  function closeSearchPage(){
+    const state=S.searchPage;
+    if(!state || S.page!=="search")return;
+    resetSearchPage();
+    if(state.owner===accountKey()){
+      S.page=state.from;
+      S.keepScrollTo=state.top;
+      S.keepScroll=true;
+    }
+    S._navBack=true;
+    render();
+  }
+  function renderSearchPage(){
+    const state=S.searchPage,kind=state.kind,market=kind==="watch",service=kind==="service";
+    const view=$("view"),field=service?"svcFilter":"inkQuery",id=service?"svcResults":"inkFound";
+    const placeholder=service?"查找功能，如定投、回收站":"搜索持仓名称或代码";
+    view.innerHTML=market?marketSearchHtml():
+      '<div class="ink-search">'+inkIcon("search")+'<input type="search" id="'+field+'" autocomplete="off" enterkeyhint="search" aria-label="'+SEARCH_TITLES[kind]+'" placeholder="'+placeholder+'"></div>'+
+      '<div id="'+id+'" class="ink-panel"></div>';
+    const bar=view.firstElementChild;
+    bar.id="pageSearch";
+    $("pageTitle").after(bar);
+    const box=$(market?"wList":id);
+    // 手机软键盘可能只缩短可视区域，不能按整块屏幕计算候选列表高度。
+    const viewport=window.visualViewport;
+    const fit=()=>box.style.maxHeight=Math.max(96,(viewport?.height||innerHeight)-$("topbar").offsetHeight-64)+"px";
+    fit();
+    viewport?.addEventListener("resize",fit);
+    let marketSearch;
+    disposeSearchPage=()=>{
+      viewport?.removeEventListener("resize",fit);
+      marketSearch?.cleanup();
+      bar.remove();
+      disposeSearchPage=null;
+    };
+    if(market){
+      marketSearch=bindMarketSearch();
+      return;
+    }
+    const q=$(field);
+    q.value=state.query;
+    const update=bindLocalSearch(q,box,()=>{
+      if(state.query!==q.value)box.scrollTop=0;
+      state.query=q.value;
+      if(service){
+        const term=serviceNormalize(q.value);
+        const items=SERVICE_GUIDE.filter(x=>serviceSearch(x,term));
+        box.innerHTML=items.map(x=>'<button type="button" class="svc-question" data-service="'+x.id+'">'+esc(x.title)+inkIcon("next")+'</button>').join("")||
+          '<div class="empty">未找到匹配功能，换个关键词试试</div>';
+        box.querySelectorAll("[data-service]").forEach(b=>b.onclick=()=>{
+          if(state!==S.searchPage||state.owner!==accountKey())return;
+          const link=serviceLink(b.dataset.service);
+          closeSearchPage();
+          openServiceLink(link);
+        });
+        return;
+      }
+      const key=q.value.trim().toLowerCase();
+      if(!key){box.replaceChildren();return;}
+      const list=held().filter(h=>h.kind!=="cash" && (h.name+" "+h.code).toLowerCase().includes(key));
+      box.innerHTML=list.map((h,i)=>settingRow("inkFound"+i,esc(h.name||h.code),esc(h.code))).join("")||
         '<div class="empty">没有匹配的持仓</div>';
-      list.forEach((h,i) => $("inkFound"+i).onclick = () => { closeSheet(); S.detailCode=h.code; render(); });
+      list.forEach((h,i)=>$("inkFound"+i).onclick=()=>{
+        if(state!==S.searchPage||state.owner!==accountKey())return;
+        if(!held().some(cur=>cur.kind!=="cash" && cur.code===h.code))return update();
+        state.offset=box.scrollTop;
+        openFundDetail(h.code,"search");
+      });
     });
-    q.focus();
+    update();
+    box.scrollTop=state.offset;
+    q.onclick=()=>{if(box.hidden)update();};
   }
 
   function inkFundLabel(h) {
@@ -10658,6 +10742,30 @@
     return (i) => (n <= 0 ? true : (n - i) % step === 0);
   }
 
+  /* 普通收益/净值图按下即读数。ZRender 已把触摸起点转成 mousemove，
+     不再用松手后补发的 click 重新打开浮窗。行情图沿用独立手势。 */
+  const READOUT_TIP = { triggerOn: "mousemove", hideDelay: 0, transitionDuration: 0 };
+  function clearChartReadout(ch) {
+    if (!ch || ch.isDisposed()) return;
+    ch.__resetReadout?.();
+    ch.dispatchAction({ type: "hideTip" });
+    ch.dispatchAction({ type: "updateAxisPointer", currTrigger: "leave" });
+    ch.dispatchAction({ type: "downplay" });
+  }
+  function endChartReadout(e) {
+    // 浏览器接管滚动时可能先发 pointercancel，触屏以最后一指抬起或触摸取消为准。
+    if (e.touches?.length || (e.pointerType === "touch" && "ontouchstart" in window)) return;
+    clearChartReadout(echarts.getInstanceByDom(e.currentTarget));
+  }
+  function readoutChart(el) {
+    const ch = echarts.getInstanceByDom(el) || echarts.init(el);
+    // 容器上的同一监听不会重复注册。事件冒泡到这里时，画布已处理完本次触摸。
+    for (const type of ["touchend", "touchcancel", "pointerup", "pointercancel"]) {
+      el.addEventListener(type, endChartReadout, { passive: true });
+    }
+    return ch;
+  }
+
   function drawChart(days) {
     const el = $("navChart");
     if (!el) return;
@@ -10933,7 +11041,7 @@
         if (S.lastChart && !S.lastChart.isDisposed()) {
           try { S.lastChart.dispose(); } catch (e) {}
         }
-        ch = echarts.init(el);
+        ch = readoutChart(el);
       }
       S.lastChart = ch;
       const multiY = spansYears(dates);   // 跨年份时 X 轴补上两位年
@@ -10962,7 +11070,7 @@
         animation: false,
         grid: { left: 4, right: 26, top: 12, bottom: 4, containLabel: true },
         tooltip: {
-          trigger: "axis", triggerOn: "mousemove|click",
+          ...READOUT_TIP, trigger: "axis",
           backgroundColor: "transparent", borderWidth: 0, padding: 0,
           extraCssText: "box-shadow:none;",
           formatter: () => "",
@@ -11088,16 +11196,8 @@
           graphic: navTagOf(yVals[i], i, idle)
         });
       };
-      /* 松手 / 移开不停在某个旧日期上：先收起竖线，再回到最新一天。
-         这样不滑动的时候，图上和下面那行读数默认就是最新的盈亏（和支付宝一样）。
-         ⚠️ 只 dispatchAction hideTip 是收不掉竖线的 —— tooltip 关了，axisPointer 还留在原地。
-         必须再补一个 updateAxisPointer{currTrigger:"leave"}，竖线和底部日期标签才会一起消失。
-         （hideTip 与 setOption 的先后顺序无关，实测两种顺序都会残留。） */
-      const clearCursor = () => {
-        setCursor(dates.length - 1, true);
-        try { ch.dispatchAction({ type: "hideTip" }); } catch (e) {}
-        try { ch.dispatchAction({ type: "updateAxisPointer", currTrigger: "leave" }); } catch (e) {}
-      };
+      ch.__resetReadout = () => setCursor(dates.length - 1, true);
+      const clearCursor = () => clearChartReadout(ch);
 
       /* 手指/鼠标滑动驱动，和趋势页「累计收益走势」同一套：
          竖线吸附到当天、横线钉在当天净值上、Y 轴口出蓝色数值、交点画圆点。 */
@@ -11121,13 +11221,6 @@
         };
         zr.on("mousemove", onMove);
         zr.on("touchmove", onMove);
-        zr.on("mouseup", () => { if (ch.__navCursor) ch.__navCursor.clearCursor(); });
-        /* 手指抬起后留 2 秒给人看数，再回到最新一天；期间再摸一下就不回了 */
-        zr.on("touchmove", () => { clearTimeout(ch.__tReset); });
-        zr.on("touchend", () => {
-          clearTimeout(ch.__tReset);
-          ch.__tReset = setTimeout(() => { if (ch.__navCursor) ch.__navCursor.clearCursor(); }, 2000);
-        });
         zr.on("mouseout", () => { if (ch.__navCursor) ch.__navCursor.clearCursor(); });
         ch.on("globalout", () => { if (ch.__navCursor) ch.__navCursor.clearCursor(); });
       }
@@ -11646,12 +11739,12 @@
     });
     const labels = arr.map((o) => o.label);
 
-    const ch = echarts.getInstanceByDom(el) || echarts.init(el);
+    const ch = readoutChart(el);
     ch.setOption({
       animation: false,
       grid: { left: 2, right: 10, top: 14, bottom: 2, containLabel: true },
       tooltip: {
-        trigger: "axis", axisPointer: { type: "shadow" }, confine: true,
+        ...READOUT_TIP, trigger: "axis", axisPointer: { type: "shadow" }, confine: true,
         backgroundColor: "rgba(255,255,255,.97)", borderColor: "#E2E8F0", borderWidth: 1,
         textStyle: { color: "#12141A", fontSize: 12 }, padding: [6, 9],
         formatter: (ps) => {
@@ -12315,12 +12408,12 @@
     }
     if (!d.length) d = rows;
     const multiY = spansYears(d.map((x) => String(x[0]).slice(0, 10)));
-    const ch = echarts.getInstanceByDom(el) || echarts.init(el);
+    const ch = readoutChart(el);
     ch.setOption({
       animation: false,
       grid: { left: 6, right: 12, top: 16, bottom: 22, containLabel: true },
       tooltip: {
-        trigger: "axis", confine: true, backgroundColor: "rgba(255,255,255,.97)", borderColor: "#E2E8F0", borderWidth: 1,
+        ...READOUT_TIP, trigger: "axis", confine: true, backgroundColor: "rgba(255,255,255,.97)", borderColor: "#E2E8F0", borderWidth: 1,
         textStyle: { color: "#12141A", fontSize: 12 }, padding: [7, 10],
         axisPointer: { type: "line", lineStyle: { color: "#9CA3AF", width: 1, type: [4, 4] } },
         formatter: (p) => String(p[0].axisValue) + "<br><b style=\"color:" + (p[0].value >= 0 ? C_UP : C_DOWN) + "\">" +
@@ -12349,7 +12442,7 @@
       el.innerHTML = '<div class="empty" style="padding:30px 0">还没有数据</div>';
       return;
     }
-    const ch = echarts.init(el);
+    const ch = readoutChart(el);
     S.charts[o.chartId] = ch;   // 屏幕旋转 / 窗口变化时统一 resize
     let dates = [], vals = [], lastIdx = -1, prevVal = null, hideTick = null;
     let curWin = S[o.winKey] || o.defaultWin || "30";
@@ -12427,13 +12520,8 @@
         graphic: tagOf(vals[i], idle)
       });
     };
-    /* 松手 / 移开不停在旧日期上：先回到最新一天，再收掉竖线
-       （hideTip 只管 tooltip，axisPointer 要单独 leave 才会消失） */
-    const clearCursor = () => {
-      setCursor(dates.length - 1, true);
-      try { ch.dispatchAction({ type: "hideTip" }); } catch (e) {}
-      try { ch.dispatchAction({ type: "updateAxisPointer", currTrigger: "leave" }); } catch (e) {}
-    };
+    ch.__resetReadout = () => setCursor(dates.length - 1, true);
+    const clearCursor = () => clearChartReadout(ch);
 
     // 时间区间：按「最后一天」往前数自然日；今年来按年份截
     const pickRange = (w) => {
@@ -12466,7 +12554,7 @@
         animation: false,
         grid: { left: 6, right: 26, top: 16, bottom: 22, containLabel: true },
         tooltip: {
-          trigger: "axis", triggerOn: "mousemove|click",
+          ...READOUT_TIP, trigger: "axis",
           backgroundColor: "transparent", borderWidth: 0, padding: 0,
           extraCssText: "box-shadow:none;",
           formatter: () => "",
@@ -12530,13 +12618,6 @@
     };
     zr.on("mousemove", onMove);
     zr.on("touchmove", onMove);
-    zr.on("mouseup", clearCursor);
-    /* 手指抬起后留 2 秒给人看数，再回到最新一天；期间再摸一下就不回了 */
-    zr.on("touchmove", () => { clearTimeout(ch.__tReset); });
-    zr.on("touchend", () => {
-      clearTimeout(ch.__tReset);
-      ch.__tReset = setTimeout(clearCursor, 2000);
-    });
     zr.on("mouseout", clearCursor);
     ch.on("globalout", clearCursor);
 
@@ -12661,12 +12742,12 @@
       list.sort((a, b) => b.pct - a.pct);            // 降序：左边涨得最多
 
       const sgn = (v) => (v > 0 ? "+" : "") + Number(v).toFixed(2);
-      const ch2 = echarts.getInstanceByDom(rEl) || echarts.init(rEl);
+      const ch2 = readoutChart(rEl);
       ch2.setOption({
         animation: false,
         grid: { left: 4, right: 12, top: 24, bottom: 6, containLabel: true },
         tooltip: {
-          trigger: "axis", triggerOn: "mousemove|click", confine: true,
+          ...READOUT_TIP, trigger: "axis", confine: true,
           backgroundColor: "rgba(255,255,255,.98)", borderColor: "#E2E8F0", borderWidth: 1,
           padding: [9, 11], textStyle: { color: "#12141A", fontSize: 12 },
           extraCssText: "box-shadow:0 8px 24px rgba(17,24,39,.10);border-radius:10px;",
@@ -12729,11 +12810,8 @@
         ch2.dispatchAction({ type: "highlight", seriesIndex: 0, dataIndex: i });
         ch2.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: i });
       };
-      const hideTip = () => {
-        if (hi >= 0) ch2.dispatchAction({ type: "downplay", seriesIndex: 0, dataIndex: hi });
-        hi = -1;
-        ch2.dispatchAction({ type: "hideTip" });
-      };
+      ch2.__resetReadout = () => { hi = -1; };
+      const hideTip = () => clearChartReadout(ch2);
       ch2.__ret = { showAt: showAt, hideTip: hideTip };
       if (!ch2.__retBound) {
         ch2.__retBound = true;
@@ -16285,12 +16363,12 @@
     const up = last > 0.004;
     const col = up ? C_UP : last < -0.004 ? C_DOWN : "#98A1AF";
     const fill = up ? "rgba(228,66,58,.10)" : last < -0.004 ? "rgba(42,174,85,.10)" : "rgba(152,161,175,.08)";
-    const ch = echarts.getInstanceByDom(el) || echarts.init(el);
+    const ch = readoutChart(el);
     ch.setOption({
       animation: false,
       grid: { left: 2, right: 68, top: 12, bottom: 2, containLabel: true },   // 右边留给末端标签
       tooltip: {
-        trigger: "axis", confine: true,
+        ...READOUT_TIP, trigger: "axis", confine: true,
         backgroundColor: "rgba(255,255,255,.97)", borderColor: "#E2E8F0", borderWidth: 1,
         textStyle: { color: "#12141A", fontSize: 12 }, padding: [6, 9],
         formatter: (ps) => (ps[0]?.axisValue||"") + "　<b>" + pct2(ps[0]?.value) + "</b>"
@@ -16724,7 +16802,7 @@
       const el=$(risk?"wkRisk":"wkChart");
       if(!el)continue;
       if(!window.echarts||st.rate==null){el.style.display="none";continue;}
-      const chart=echarts.getInstanceByDom(el)||echarts.init(el);
+      const chart=readoutChart(el);
       const color=risk?"#21985b":"#ed6929";
       const series=[{type:"line",name:risk?"回撤":"我的组合",data:[0,...a.active.map(x=>risk?x.draw:x.cumulative)],
         showSymbol:true,symbol:"circle",symbolSize:5,itemStyle:{color},lineStyle:{width:2.2,color},areaStyle:{color,opacity:.09},
@@ -16736,7 +16814,7 @@
         xAxis:{type:"category",boundaryGap:false,data:dates,axisTick:{show:false},axisLine:{show:false},axisLabel:{fontSize:10,color:"#7b899e",margin:10,hideOverlap:true}},
         yAxis:{type:"value",scale:false,splitNumber:risk?2:4,axisLabel:{color:"#78869b",fontSize:10,formatter:v=>+v.toFixed(2)+"%"},
           splitLine:{lineStyle:{color:"#e6ebf0",type:"dashed"}}},
-        tooltip:{trigger:"axis",confine:true,textStyle:{fontSize:12},formatter:ps=>(ps[0]?.axisValue||"")+"<br>"+ps.map(p=>p.seriesName+" "+pct2(p.value)).join("<br>")},
+        tooltip:{...READOUT_TIP,trigger:"axis",confine:true,textStyle:{fontSize:12},formatter:ps=>(ps[0]?.axisValue||"")+"<br>"+ps.map(p=>p.seriesName+" "+pct2(p.value)).join("<br>")},
         series},true);
     }
   }
@@ -17503,7 +17581,7 @@
     const mountRvCharts = () => {
       if (!window.echarts) return;
       S.rvCharts = S.rvCharts || {};
-      const keep = (id) => { const el = $(id); return el ? (echarts.getInstanceByDom(el) || echarts.init(el)) : null; };
+      const keep = (id) => { const el = $(id); return el ? readoutChart(el) : null; };
 
       // 1) 配置复盘：每根柱按「该分类自己」归一，重点是这一个月配置变了多少
       if (cfgRows.length) {
@@ -17546,7 +17624,7 @@
               ]
             },
             tooltip: {
-              trigger: "axis", axisPointer: { type: "shadow" }, confine: true,
+              ...READOUT_TIP, trigger: "axis", axisPointer: { type: "shadow" }, confine: true,
               backgroundColor: "rgba(255,255,255,.97)",
               borderColor: "#E2E8F0", borderWidth: 1, textStyle: { color: "#12141A", fontSize: 12 },
               padding: [6, 9],
@@ -17612,7 +17690,7 @@
             animation: false,
             grid: { left: 2, right: 12, top: 14, bottom: 2, containLabel: true },
             tooltip: {
-              trigger: "axis", confine: true, backgroundColor: "rgba(255,255,255,.97)",
+              ...READOUT_TIP, trigger: "axis", confine: true, backgroundColor: "rgba(255,255,255,.97)",
               borderColor: "#E2E8F0", borderWidth: 1, textStyle: { color: "#12141A", fontSize: 12 },
               padding: [6, 9],
               formatter: (p) => {
@@ -17664,7 +17742,7 @@
             animation: false,
             grid: { left: 2, right: 54, top: 2, bottom: 2, containLabel: true },
             tooltip: {
-              trigger: "item", confine: true, backgroundColor: "rgba(255,255,255,.97)",
+              ...READOUT_TIP, trigger: "item", confine: true, backgroundColor: "rgba(255,255,255,.97)",
               borderColor: "#E2E8F0", borderWidth: 1, textStyle: { color: "#12141A", fontSize: 12 },
               padding: [6, 9],
               formatter: (p) => {
@@ -21198,14 +21276,14 @@
       let ch = echarts.getInstanceByDom(el);
       if (!ch) {
         if (S.navPageChart && !S.navPageChart.isDisposed()) { try { S.navPageChart.dispose(); } catch (e) {} }
-        ch = echarts.init(el);
+        ch = readoutChart(el);
       }
       S.navPageChart = ch;
       ch.setOption({
         animation: false,
         grid: { left: 4, right: 30, top: 16, bottom: 4, containLabel: true },
         tooltip: {
-          trigger: "axis", triggerOn: "mousemove|click",
+          ...READOUT_TIP, trigger: "axis",
           backgroundColor: "#fff", borderColor: "#E3E8F0", borderWidth: 1,
           padding: [6, 10], textStyle: { color: "#111827", fontSize: 11 },
           extraCssText: "box-shadow:0 6px 16px rgba(16,24,40,.12);border-radius:8px;",
@@ -21247,10 +21325,7 @@
           markLine: {
             silent: true, animation: false, symbol: "none",
             lineStyle: { type: [4, 4], color: "#C08A63", width: 1 },
-            label: {
-              show: true, position: "insideEndTop", color: "#A3643C", fontSize: 9,
-              formatter: "成本 " + n4(costN)
-            },
+            label: { show: false },
             data: costN > 0 ? [{ yAxis: costN }] : []
           }
         }].concat(costN > 0 ? [{
@@ -22699,26 +22774,14 @@
       }
     };
     if($("chatClear"))$("chatClear").onclick=()=>{resetServiceChat();render();};
-    $("chatMenu").onclick=()=>{
-      dataSheet("查找功能",'<input id="svcFilter" class="chat-in" type="search" aria-label="查找功能" placeholder="输入功能名称，如定投、回收站"><div id="svcResults"></div>');
-      const paint=()=>{
-        const term=serviceNormalize($("svcFilter").value);
-        const items=SERVICE_GUIDE.filter(x=>serviceSearch(x,term));
-        $("svcResults").innerHTML=items.map(x=>'<button type="button" class="svc-question" data-service="'+x.id+'">'+esc(x.title)+inkIcon("next")+'</button>').join("")||'<p>未找到匹配功能，换个关键词或直接问客服。</p>';
-        $("svcResults").querySelectorAll("[data-service]").forEach(b=>b.onclick=()=>{
-          const link=serviceLink(b.dataset.service);
-          closeSheet();openServiceLink(link);
-        });
-      };
-      bindLocalSearch($("svcFilter"),$("svcResults"),paint)();
-    };
+    $("chatMenu").onclick=()=>openSearchPage("service");
     $("chatList").querySelectorAll(".svc-question").forEach(b=>b.onclick=()=>send(b.textContent));
     $("chatList").querySelectorAll("[data-link]").forEach(b=>b.onclick=()=>{
       if(msgs===S.chat)openServiceLink(msgs[b.dataset.msg]?.links?.[b.dataset.link]);
     });
     $("chatSend").onclick=()=>send();
     input.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send();}};
-    if(msgs.length)setTimeout(scrollEnd,30);
+    if(msgs.length && !S.keepScroll)setTimeout(scrollEnd,30);
   }
 
   /* ---------- 备份：三个动作收在一个弹窗里 ---------- */
@@ -23693,6 +23756,7 @@
     };
   });
   $("backBtn").onclick = () => {
+    if(S.page==="search")return closeSearchPage();
     if(S.page==="chat" && S.chatFromWeek){
       S.chatFromWeek=false;S.weekThread=null;S.weekFocus=true;S._navBack=true;servicePage("week");return;
     }
